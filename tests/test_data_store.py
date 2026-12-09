@@ -35,6 +35,7 @@ from scinexus.data_store import (
     READONLY,
     DataStoreDirectory,
     ReadOnlyDataStoreZipped,
+    _checksum_name,
     _is_record,
     _member_id,
     get_data_source,
@@ -635,15 +636,13 @@ def test_write_keeps_the_checksum_of_the_record_it_wrote(w_dstore):
 def test_the_two_kinds_of_record_keep_separate_checksums(w_dstore):
     """a completed and a not-completed record of one name each keep their own"""
     data = ">s\nACGT\n"
-    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source="id_0")
-    nc_data = record.to_json()
     w_dstore.write(unique_id="id_0.fasta", data=data)
 
-    w_dstore.write_not_completed(unique_id="id_0", data=nc_data)
+    dstore = _put_failure_on_disk(w_dstore, "id_0")
 
-    assert w_dstore.md5("id_0.fasta") == get_text_hexdigest(data)
+    assert dstore.md5("id_0.fasta") == get_text_hexdigest(data)
     nc_id = str(Path(NOT_COMPLETED_TABLE) / "id_0.json")
-    assert w_dstore.md5(nc_id) == get_text_hexdigest(nc_data)
+    assert dstore.md5(nc_id) == get_text_hexdigest(_failed_json("id_0"))
 
 
 @pytest.mark.parametrize("unique_id", ["id_0", "id_0.fasta.gz"])
@@ -2663,14 +2662,81 @@ def _failed_json(source):
     ).to_json()
 
 
+def _put_failure_on_disk(dstore, stem):
+    """store a failure for stem beside its completed record, with its checksum"""
+    # writing a failure through the store replaces a completed record of the
+    # same name, so a store holding both kinds is made on disk
+    data = _failed_json(stem)
+    (dstore.source / NOT_COMPLETED_TABLE / f"{stem}.json").write_text(data)
+    checksum = _checksum_name(f"{stem}.json", completed=False)
+    (dstore.source / MD5_TABLE / checksum).write_text(get_text_hexdigest(data))
+    return DataStoreDirectory(dstore.source, suffix=dstore.suffix, mode=dstore.mode)
+
+
 @pytest.fixture
 def twin_dstore(w_dstore):
     """abc is stored as both kinds, other only as completed, failed only not"""
     w_dstore.write(unique_id="abc", data=">abc\nACGT\n")
-    w_dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
     w_dstore.write(unique_id="other", data=">other\nACGT\n")
     w_dstore.write_not_completed(unique_id="failed", data=_failed_json("failed"))
-    return w_dstore
+    return _put_failure_on_disk(w_dstore, "abc")
+
+
+def _kinds(dstore):
+    return (
+        [m.unique_id for m in dstore.completed],
+        [m.unique_id for m in dstore.not_completed],
+    )
+
+
+@pytest.mark.parametrize("suffix", ["fasta", "custom.data", "fasta.gz"])
+def test_write_not_completed_replaces_completed(tmp_dir, suffix):
+    """in mode w a failure replaces the completed record it is written over"""
+    dstore = DataStoreDirectory(tmp_dir / "rep", suffix=suffix, mode=OVERWRITE)
+    dstore.write(unique_id="r1", data=">r1\nACGT\n")
+    dstore.write(unique_id="r2", data=">r2\nACGT\n")
+    failed = _failed_json("r1")
+
+    dstore.write_not_completed(unique_id="r1", data=failed)
+
+    expect = ([f"r2.{suffix}"], [f"{NOT_COMPLETED_TABLE}/r1.json"])
+    assert _kinds(dstore) == expect
+    assert dstore.not_completed[0].read() == failed
+    assert not (dstore.source / f"r1.{suffix}").exists()
+    assert _checksum_name(f"r1.{suffix}", completed=True) not in _checksums(dstore)
+    reopened = DataStoreDirectory(dstore.source, suffix=suffix, mode=READONLY)
+    assert _kinds(reopened) == expect
+
+
+def test_write_not_completed_replaces_a_completed_record_the_limit_hides(tmp_dir):
+    """the completed record is replaced even when limit leaves it unlisted"""
+    source = tmp_dir / "lim"
+    full = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE)
+    for stem in ("aaa", "abc", "zzz"):
+        full.write(unique_id=stem, data=f">{stem}\nACGT\n")
+    dstore = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE, limit=1)
+    hidden = next(
+        s for s in ("aaa", "abc", "zzz") if f"{s}.fasta" not in _names(dstore)
+    )
+
+    dstore.write_not_completed(unique_id=hidden, data=_failed_json(hidden))
+
+    assert not (source / f"{hidden}.fasta").exists()
+
+
+def test_write_not_completed_removes_the_replaced_records_legacy_checksum(tmp_dir):
+    """a shared checksum left by the replaced record goes with it"""
+    # under custom.data the completed record's stem is abc.custom, so its
+    # legacy checksum names a stem the failure abc does not hold
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+    dstore.write(unique_id="abc", data="x\n")
+    md5_dir = dstore.source / MD5_TABLE
+    (md5_dir / f"abc.custom.{COMPLETED_CHECKSUM}").rename(md5_dir / "abc.custom.txt")
+
+    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+
+    assert not (md5_dir / "abc.custom.txt").exists()
+    assert (md5_dir / _checksum_name("abc.json", completed=False)).exists()
 
 
 def _names(dstore):
@@ -2800,8 +2866,8 @@ def test_drop_removes_every_compression_a_wildcard_suffix_holds(tmp_dir):
 def test_drop_under_a_suffix_the_table_cannot_split(tmp_dir, unique_id):
     dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
     dstore.write(unique_id="abc", data="x\n")
-    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
     dstore.write(unique_id="abcd", data="x\n")
+    dstore = _put_failure_on_disk(dstore, "abc")
 
     dstore.drop(unique_id=unique_id)
 
@@ -2814,7 +2880,7 @@ def test_drop_removes_both_shared_checksums_under_a_suffix_the_table_cannot_spli
 ):
     dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
     dstore.write(unique_id="abc", data="x\n")
-    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+    dstore = _put_failure_on_disk(dstore, "abc")
     md5_dir = dstore.source / MD5_TABLE
     (md5_dir / f"abc.custom.{COMPLETED_CHECKSUM}").rename(md5_dir / "abc.custom.txt")
     (md5_dir / f"abc.{NOT_COMPLETED_CHECKSUM}").rename(md5_dir / "abc.txt")
