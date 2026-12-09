@@ -917,7 +917,8 @@ class WriterApp(ComposableApp[T, R]):
         This is an append only function, meaning that if a member already exists
         in self.data_store for an input, it is skipped. That holds for an input
         that failed as well as one that completed. To run failed inputs again,
-        remove their records with ``self.data_store.drop_not_completed()``.
+        open the store with ``mode="w"``, call its ``drop_not_completed()``,
+        close it, then rerun against the store in ``mode="a"``.
 
         If run in parallel, this instance spawns workers and aggregates results.
         """

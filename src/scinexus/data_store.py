@@ -791,9 +791,13 @@ class DataStoreDirectory(DataStoreABC):
         Raises
         ------
         OSError
-            if the store is read only
+            if the store is read only, or not opened with mode="w"
         """
         self._refuse_readonly()
+        self._check_droppable()
+        self._drop_not_completed(unique_id)
+
+    def _drop_not_completed(self, unique_id: str | None) -> None:
         # named by the rule that stored it, given the suffix
         # write_not_completed passes to _write
         target = self._record_name(unique_id, "json")[0] if unique_id else ""
@@ -1075,7 +1079,7 @@ class DataStoreDirectory(DataStoreABC):
         # one region: the record leaves not_completed and enters completed
         # together, so no reader finds it in neither
         with self._cache_lock:
-            self.drop_not_completed(unique_id=unique_id)
+            self._drop_not_completed(unique_id)
             if member is not None:
                 self._append_once(self._completed, member)
         return member  # type: ignore[return-value]

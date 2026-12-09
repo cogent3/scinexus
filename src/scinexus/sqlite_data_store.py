@@ -604,11 +604,15 @@ class DataStoreSqlite(DataStoreABC):
         Raises
         ------
         OSError
-            if the store is read only, or if called from a session other
-            than the one that opened the store
+            if the store is read only, not opened with mode="w", or if
+            called from a session other than the one that opened the store
         """
         self._refuse_readonly()
+        self._check_droppable()
         self._check_writing_session()
+        self._drop_not_completed(unique_id)
+
+    def _drop_not_completed(self, unique_id: str | None) -> None:
         vals: tuple[int] | tuple[int, str]
         if not unique_id:
             cmnd = f"DELETE FROM {RESULT_TABLE} WHERE is_completed=?"
@@ -816,7 +820,8 @@ class DataStoreSqlite(DataStoreABC):
 
         super().write(unique_id=unique_id, data=data)
 
-        self.drop_not_completed(unique_id=unique_id)
+        self._check_writing_session()
+        self._drop_not_completed(unique_id)
 
         member = self._write(
             table_name=RESULT_TABLE,
