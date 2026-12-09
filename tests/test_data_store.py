@@ -2595,6 +2595,10 @@ def _checksums(dstore):
     return sorted(p.name for p in (dstore.source / MD5_TABLE).glob("*"))
 
 
+def _every_path(source):
+    return sorted(p.relative_to(source).as_posix() for p in source.rglob("*"))
+
+
 @pytest.mark.parametrize(
     "unique_id",
     ["abc", "abc.fasta", "abc.json", f"{NOT_COMPLETED_TABLE}/abc.json"],
@@ -2627,30 +2631,31 @@ def test_drop_a_not_completed_record(twin_dstore):
 
 
 def test_drop_a_missing_record_raises(twin_dstore):
-    before = _names(twin_dstore)
+    before = _every_path(twin_dstore.source)
 
     with pytest.raises(KeyError, match="nope"):
         twin_dstore.drop(unique_id="nope")
 
-    assert _names(twin_dstore) == before
+    assert _every_path(twin_dstore.source) == before
 
 
 def test_drop_a_missing_record_when_missing_is_ok(twin_dstore):
-    before = _names(twin_dstore)
+    before = _every_path(twin_dstore.source)
 
     twin_dstore.drop(unique_id="nope", missing_ok=True)
 
-    assert _names(twin_dstore) == before
+    assert _every_path(twin_dstore.source) == before
 
 
 @pytest.mark.parametrize("mode", [READONLY, APPEND])
 def test_drop_needs_write_mode(twin_dstore, mode):
     dstore = DataStoreDirectory(twin_dstore.source, suffix="fasta", mode=mode)
+    before = _every_path(dstore.source)
 
     with pytest.raises(OSError, match='mode="w"'):
         dstore.drop(unique_id="abc")
 
-    assert (twin_dstore.source / "abc.fasta").exists()
+    assert _every_path(dstore.source) == before
 
 
 @pytest.mark.parametrize(
@@ -2663,16 +2668,22 @@ def test_drop_needs_write_mode(twin_dstore, mode):
     ],
 )
 def test_drop_refuses_an_id_outside_the_record_folders(twin_dstore, unique_id):
+    before = _every_path(twin_dstore.source)
+
     with pytest.raises(ValueError, match="record"):
         twin_dstore.drop(unique_id=unique_id)
 
-    assert (twin_dstore.source / "abc.fasta").exists()
+    assert _every_path(twin_dstore.source) == before
 
 
 @pytest.mark.parametrize("unique_id", ["", ".fasta", ".hidden"])
 def test_drop_refuses_an_id_with_nothing_to_name_a_record_by(twin_dstore, unique_id):
+    before = _every_path(twin_dstore.source)
+
     with pytest.raises(ValueError, match="names no record"):
         twin_dstore.drop(unique_id=unique_id)
+
+    assert _every_path(twin_dstore.source) == before
 
 
 def test_drop_reaches_a_record_the_limit_hides(twin_dstore):
