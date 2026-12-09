@@ -599,9 +599,10 @@ class DataStoreSqlite(DataStoreABC):
         Raises
         ------
         OSError
-            if called from a session other than the one that opened the
-            store
+            if the store is read only, or if called from a session other
+            than the one that opened the store
         """
+        self._refuse_readonly()
         self._check_writing_session()
         vals: tuple[int] | tuple[int, str]
         if not unique_id:

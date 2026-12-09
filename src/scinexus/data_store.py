@@ -383,10 +383,13 @@ class DataStoreABC(LockMixin, ABC):
         if member not in current:
             current.append(member)
 
-    def _check_writable(self, unique_id: str) -> None:
+    def _refuse_readonly(self) -> None:
         if self.mode is READONLY:
             msg = "datastore is readonly"
             raise OSError(msg)
+
+    def _check_writable(self, unique_id: str) -> None:
+        self._refuse_readonly()
         if unique_id in self and self.mode is APPEND:
             msg = "cannot overwrite existing record in append mode"
             raise OSError(msg)
@@ -731,7 +734,13 @@ class DataStoreDirectory(DataStoreABC):
         unique_id
             if provided, only drop the record with this identifier,
             otherwise drop all not-completed records
+
+        Raises
+        ------
+        OSError
+            if the store is read only
         """
+        self._refuse_readonly()
         # named by the rule that stored it, given the suffix
         # write_not_completed passes to _write
         target = self._record_name(unique_id, "json")[0] if unique_id else ""
