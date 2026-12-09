@@ -337,6 +337,21 @@ def test_drop_not_completed(nc_dstore):
     assert num_md5 == num_completed
 
 
+def test_drop_not_completed_refuses_a_read_only_store(nc_dstore):
+    ro = DataStoreDirectory(nc_dstore.source, suffix="fasta", mode=READONLY)
+    nc_dir = nc_dstore.source / NOT_COMPLETED_TABLE
+    before = sorted(nc_dir.glob("*.json"))
+    assert len(before) == 3
+
+    with pytest.raises(OSError, match="readonly"):
+        ro.drop_not_completed()
+
+    with pytest.raises(OSError, match="readonly"):
+        ro.drop_not_completed(unique_id="nc1")
+
+    assert sorted(nc_dir.glob("*.json")) == before
+
+
 def test_write_not_completed_twice_caches_one_member(w_dstore):
     """re-writing a not-completed record leaves one cached member, not two"""
     data = NotCompleted(

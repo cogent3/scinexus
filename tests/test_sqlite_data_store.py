@@ -217,6 +217,22 @@ def test_drop_not_completed(nc_objects):
     assert len(dstore.not_completed) == 0
 
 
+def test_drop_not_completed_refuses_a_read_only_store(tmp_dir, nc_objects):
+    path = tmp_dir / "ro_drop.sqlitedb"
+    dstore = DataStoreSqlite(path, mode=OVERWRITE)
+    for unique_id, obj in nc_objects.items():
+        dstore.write_not_completed(data=obj.to_json(), unique_id=unique_id)
+    dstore.close()
+
+    ro = DataStoreSqlite(path, mode=READONLY)
+    with pytest.raises(OSError, match="readonly"):
+        ro.drop_not_completed()
+    with pytest.raises(OSError, match="readonly"):
+        ro.drop_not_completed(unique_id="id_0")
+    assert len(ro.not_completed) == len(nc_objects)
+    ro.close()
+
+
 def test_contains(tmp_dir):
     path = tmp_dir / "test_contains.sqlitedb"
     dstore = DataStoreSqlite(path, mode=OVERWRITE)
