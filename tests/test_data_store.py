@@ -2777,6 +2777,25 @@ def test_drop_removes_a_shared_checksum_once_both_kinds_are_gone(twin_dstore):
     assert (md5_dir / "other.txt").exists()
 
 
+def test_a_drop_that_fails_part_way_leaves_no_stale_members(twin_dstore, monkeypatch):
+    unlink = twin_dstore._unlink_with_checksum
+
+    def fail_on_not_completed(path, *, completed):
+        if not completed:
+            msg = "disk refused"
+            raise OSError(msg)
+        unlink(path, completed=completed)
+
+    monkeypatch.setattr(twin_dstore, "_unlink_with_checksum", fail_on_not_completed)
+    assert "abc.fasta" in _names(twin_dstore)
+
+    with pytest.raises(OSError, match="disk refused"):
+        twin_dstore.drop(unique_id="abc")
+
+    assert not (twin_dstore.source / "abc.fasta").exists()
+    assert "abc.fasta" not in _names(twin_dstore)
+
+
 def test_drop_leaves_the_store_valid(twin_dstore):
     twin_dstore.drop(unique_id="abc")
 
