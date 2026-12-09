@@ -415,9 +415,9 @@ class DataStoreABC(LockMixin, ABC):
             msg = 'dropping a record removes it from the store, which needs mode="w"'
             raise OSError(msg)
 
-    def _check_writable(self, unique_id: str) -> None:
+    def _check_writable(self, *member_ids: str) -> None:
         self._refuse_readonly()
-        if self._holds(unique_id) and self.mode is APPEND:
+        if self.mode is APPEND and self._holds(*member_ids):
             msg = "cannot overwrite existing record in append mode"
             raise OSError(msg)
 
@@ -998,10 +998,17 @@ class DataStoreDirectory(DataStoreABC):
         given = unique_id
         unique_id = self._record_name(unique_id, suffix)[0]
         member_id = _member_id(subdir, unique_id)
-        # super().write refuses a read only store and an APPEND overwrite,
-        # and both are more fundamental than a complaint about the name,
-        # so they answer first
-        super().write(unique_id=member_id, data=data)
+        # a read only store and an APPEND overwrite are more fundamental
+        # than a complaint about the name, so they answer first. APPEND
+        # treats an input's completed and failed records as one, so either
+        # refuses a write of the other. a log is not a record of an input
+        if subdir == LOG_TABLE:
+            self._refuse_readonly()
+        else:
+            self._check_writable(
+                self._record_name(given, self.suffix)[0],
+                _member_id(NOT_COMPLETED_TABLE, self._record_name(given, "json")[0]),
+            )
         _check_identifier(given, self._stem(given))
         _check_compression(given, suffix)
         # unique_id names a completed record whatever subdir holds, so this
