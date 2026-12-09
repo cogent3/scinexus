@@ -47,6 +47,7 @@ from scinexus.data_store import (
     set_summary_display,
     summary_not_completeds,
 )
+from scinexus.sqlite_data_store import DataStoreSqlite
 
 # over-ride cogent3 setting
 set_summary_display(None)
@@ -419,18 +420,59 @@ def test_append_mode_refuses_to_rewrite_a_respelled_not_completed(w_dstore):
         w_dstore.write_not_completed(unique_id="nc1.json", data="{}")
 
 
-def test_write_not_completed_beside_a_colliding_completed_record(write_dir):
-    """a completed record of the same name does not suppress the write"""
-    # a store whose own suffix is json is where the completed id nc1.json
-    # and the not-completed one collide once the bare nc1 is completed
+def test_append_mode_refuses_a_failure_beside_a_json_completed_record(write_dir):
+    """a json store's completed nc1.json and failed nc1 are the same input"""
     dstore = DataStoreDirectory(write_dir, suffix="json", mode=OVERWRITE)
     dstore.write(unique_id="nc1.json", data='{"completed": true}')
     dstore._mode = APPEND
 
-    member = dstore.write_not_completed(unique_id="nc1", data='{"failed": true}')
+    with pytest.raises(OSError, match="append mode"):
+        dstore.write_not_completed(unique_id="nc1", data='{"failed": true}')
 
-    assert member is not None
-    assert (write_dir / NOT_COMPLETED_TABLE / "nc1.json").exists()
+    assert not (write_dir / NOT_COMPLETED_TABLE / "nc1.json").exists()
+
+
+def _append_store(kind, path, mode):
+    if kind == "sqlite":
+        return DataStoreSqlite(path / "out.sqlitedb", mode=mode)
+    return DataStoreDirectory(path / "out", suffix=kind, mode=mode)
+
+
+def _write_kind(dstore, kind):
+    if kind == "completed":
+        dstore.write(unique_id="rec", data=">s\nACGT\n")
+    else:
+        dstore.write_not_completed(unique_id="rec", data=_failed_json("rec"))
+
+
+@pytest.mark.parametrize("store", ["fasta", "custom.data", "sqlite"])
+@pytest.mark.parametrize("first", ["completed", "not_completed"])
+@pytest.mark.parametrize("second", ["completed", "not_completed"])
+def test_append_mode_refuses_any_write_over_an_input_already_stored(
+    tmp_path,
+    store,
+    first,
+    second,
+):
+    """in append mode, neither kind of record replaces or joins the other"""
+    dstore = _append_store(store, tmp_path, OVERWRITE)
+    _write_kind(dstore, first)
+    dstore.close()
+
+    dstore = _append_store(store, tmp_path, APPEND)
+    before = (
+        [m.unique_id for m in dstore.completed],
+        [m.unique_id for m in dstore.not_completed],
+    )
+    with pytest.raises(OSError, match="append mode"):
+        _write_kind(dstore, second)
+
+    after = (
+        [m.unique_id for m in dstore.completed],
+        [m.unique_id for m in dstore.not_completed],
+    )
+    dstore.close()
+    assert after == before
 
 
 def test_append_mode_refuses_a_rename_onto_an_existing_record(w_dstore):
