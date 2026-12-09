@@ -101,13 +101,16 @@ def _is_record(name: str, suffix: str) -> bool:
     return not name.startswith(".") and fnmatchcase(name, f"*.{suffix}")
 
 
-def _check_identifier(unique_id: str) -> None:
+def _check_identifier(unique_id: str, stem: str | None = None) -> None:
     """raise if the identifier has nothing to name a record by
 
     Parameters
     ----------
     unique_id
         identifier as given by the caller
+    stem
+        the stem the store names the record by, if not the one
+        _record_stem gives
 
     Raises
     ------
@@ -119,7 +122,7 @@ def _check_identifier(unique_id: str) -> None:
     A record is named by its stem. Every data store asks this, so the
     same identifier is a record in all of them or in none.
     """
-    stem = _record_stem(unique_id)
+    stem = _record_stem(unique_id) if stem is None else stem
     if stem.strip() and not stem.startswith("."):
         return
 
@@ -937,10 +940,21 @@ class DataStoreDirectory(DataStoreABC):
         ``.fasta.gz``. The stem is the identifier with a trailing format
         or compression suffix taken off, recognised as written: in a
         ``.fasta`` store ``id_0.FASTA`` keeps its extension and becomes
-        ``id_0.FASTA.fasta``.
+        ``id_0.FASTA.fasta``. A store suffix the format table cannot split,
+        such as ``custom.data``, is taken off whole.
         """
-        name = f"{_record_stem(unique_id)}.{suffix}"
+        name = f"{self._stem(unique_id)}.{suffix}"
         return name, get_format_suffixes(name)[1]
+
+    def _stem(self, unique_id: str) -> str:
+        """the identifier with the store's suffix, or its own, taken off"""
+        tail = f".{self.suffix}"
+        name = Path(unique_id).name
+        # _record_stem takes off only the parts the format table knows, so
+        # it splits custom.data and leaves custom behind
+        if name.endswith(tail) and _record_stem(f"x{tail}") != "x":
+            return name.removesuffix(tail)
+        return _record_stem(unique_id)
 
     def _write(
         self,
@@ -957,7 +971,7 @@ class DataStoreDirectory(DataStoreABC):
         # and both are more fundamental than a complaint about the name,
         # so they answer first
         super().write(unique_id=member_id, data=data)
-        _check_identifier(given)
+        _check_identifier(given, self._stem(given))
         _check_compression(given, suffix)
         # unique_id names a completed record whatever subdir holds, so this
         # can only speak for completed ones
