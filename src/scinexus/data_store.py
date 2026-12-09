@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import glob
 import inspect
 import json
 import re
@@ -481,6 +482,29 @@ class DataStoreABC(LockMixin, ABC):
     @abstractmethod
     def drop_not_completed(self, *, unique_id: str | None = None) -> None: ...
 
+    def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
+        """remove a record, completed or not, and its checksum
+
+        Parameters
+        ----------
+        unique_id
+            name of the record
+        missing_ok
+            in a store that supports this, if False, raise KeyError when no
+            record has this name
+
+        Notes
+        -----
+        Displays a UserWarning for a store that does not support this.
+        """
+        import warnings
+
+        warnings.warn(
+            f"{type(self).__name__!r} does not support dropping records",
+            UserWarning,
+            stacklevel=2,
+        )
+
     def _validate(self) -> dict[str, object]:
         members = self.members
         correct_md5 = len(members)
@@ -773,6 +797,72 @@ class DataStoreDirectory(DataStoreABC):
                 # limit makes it a view, so the rebuild may show records
                 # this pass was not asked about
                 self._not_completed: list[DataMemberABC] = []
+
+    def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
+        """remove every record with this name, completed or not, and their checksums
+
+        Parameters
+        ----------
+        unique_id
+            names records by their stem, so ``"abc"``, ``"abc.fasta"`` and
+            ``"not_completed/abc.json"`` each name both ``abc.fasta`` and
+            ``not_completed/abc.json``
+        missing_ok
+            if False, raise KeyError when no record has this name
+
+        Raises
+        ------
+        OSError
+            unless the store was opened with ``mode="w"``
+        ValueError
+            if unique_id names no record, or sits in a folder other than
+            ``not_completed``
+        KeyError
+            if no record has this name and missing_ok is False
+
+        Notes
+        -----
+        Not safe if another thread writes a record of the same
+        name.
+        """
+        if self.mode is not OVERWRITE:
+            msg = 'dropping a record removes it from the store, which needs mode="w"'
+            raise OSError(msg)
+
+        if Path(unique_id).parts[:-1] not in ((), (NOT_COMPLETED_TABLE,)):
+            msg = f"identifier {unique_id!r} does not name a record in this store"
+            raise ValueError(msg)
+        _check_identifier(unique_id)
+
+        stem = _record_stem(unique_id)
+        pattern = glob.escape(stem)
+        with self._cache_lock:
+            # read from the directories rather than the member properties,
+            # which limit truncates. the name test is exact because a glob
+            # folds case on Windows
+            completed = [
+                p
+                for p in self.source.glob(f"{pattern}.*")
+                if _is_record(p.name, self.suffix) and _record_stem(p.name) == stem
+            ]
+            not_completed = [
+                p
+                for p in (self.source / NOT_COMPLETED_TABLE).glob(f"{pattern}.json")
+                if p.name == f"{stem}.json"
+            ]
+            if not completed and not not_completed:
+                if missing_ok:
+                    return
+                msg = f"no record named {unique_id!r}"
+                raise KeyError(msg)
+
+            for path in completed:
+                self._unlink_with_checksum(path, completed=True)
+            for path in not_completed:
+                self._unlink_with_checksum(path, completed=False)
+            self._unlink_unowned_legacy_checksums([stem])
+            self._completed = []
+            self._not_completed = []
 
     @property
     def logs(self) -> list[DataMemberABC]:
@@ -1307,6 +1397,11 @@ class ReadOnlyDataStoreZipped(DataStoreABC):
         return len(list(self._iter_matches(MD5_TABLE, LEGACY_CHECKSUM)))
 
     def drop_not_completed(self, *, unique_id: str | None = None) -> None:
+        """not supported on read-only zip data stores"""
+        msg = "zip data stores are read only"
+        raise TypeError(msg)
+
+    def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
         """not supported on read-only zip data stores"""
         msg = "zip data stores are read only"
         raise TypeError(msg)
