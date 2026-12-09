@@ -475,6 +475,23 @@ def test_append_mode_refuses_any_write_over_an_input_already_stored(
     assert after == before
 
 
+@pytest.mark.parametrize("store", ["fasta", "custom.data", "sqlite"])
+@pytest.mark.parametrize("unique_id", [None, "rec"])
+def test_append_mode_refuses_to_drop_not_completed(tmp_path, store, unique_id):
+    """dropping a failure removes a record, which append mode never does"""
+    dstore = _append_store(store, tmp_path, OVERWRITE)
+    _write_kind(dstore, "not_completed")
+    dstore.close()
+
+    dstore = _append_store(store, tmp_path, APPEND)
+    with pytest.raises(OSError, match='mode="w"'):
+        dstore.drop_not_completed(unique_id=unique_id)
+
+    remaining = len(dstore.not_completed)
+    dstore.close()
+    assert remaining == 1
+
+
 def test_append_mode_refuses_a_rename_onto_an_existing_record(w_dstore):
     """APPEND refuses a write whose identifier is renamed onto one in the store"""
     # c1.txt carries the wrong suffix for this store and becomes c1.fasta
