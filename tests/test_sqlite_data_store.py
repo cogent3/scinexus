@@ -1302,12 +1302,33 @@ def test_describe_sqlite_with_display(tmp_dir):
 
 
 def test_open_sqlite_db_ro_invalid_schema(tmp_dir):
+    """an invalid schema raises and leaves no connection open behind it"""
     path = tmp_dir / "bad_schema.sqlitedb"
     db = sqlite3.connect(str(path))
     db.execute("CREATE TABLE IF NOT EXISTS bogus(id INTEGER PRIMARY KEY)")
     db.close()
-    with pytest.raises(ValueError, match="valid schema"):
-        open_sqlite_db_ro(path)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        with pytest.raises(ValueError, match="valid schema"):
+            open_sqlite_db_ro(path)
+        gc.collect()
+
+    assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
+
+
+def test_open_sqlite_db_ro_not_a_database(tmp_dir):
+    """a file that is not a database raises and leaves no connection open"""
+    path = tmp_dir / "not_a_db.sqlitedb"
+    path.write_text("this is not a database\n" * 100)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        with pytest.raises(sqlite3.DatabaseError):
+            open_sqlite_db_ro(path)
+        gc.collect()
+
+    assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
 
 
 def test_lock_raises_when_db_none(tmp_dir):
