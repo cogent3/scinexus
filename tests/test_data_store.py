@@ -2699,6 +2699,46 @@ def test_drop_removes_every_compression_a_wildcard_suffix_holds(tmp_dir):
     assert sorted(p.name for p in source.glob("*.fasta*")) == ["abcd.fasta"]
 
 
+@pytest.mark.parametrize("unique_id", ["abc", "abc.custom.data", "abc.json"])
+def test_drop_under_a_suffix_the_table_cannot_split(tmp_dir, unique_id):
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+    dstore.write(unique_id="abc", data="x\n")
+    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+    dstore.write(unique_id="abcd", data="x\n")
+
+    dstore.drop(unique_id=unique_id)
+
+    assert _names(dstore) == ["abcd.custom.data"]
+    assert _checksums(dstore) == [f"abcd.custom.{COMPLETED_CHECKSUM}"]
+
+
+def test_drop_removes_both_shared_checksums_under_a_suffix_the_table_cannot_split(
+    tmp_dir,
+):
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+    dstore.write(unique_id="abc", data="x\n")
+    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+    md5_dir = dstore.source / MD5_TABLE
+    (md5_dir / f"abc.custom.{COMPLETED_CHECKSUM}").rename(md5_dir / "abc.custom.txt")
+    (md5_dir / f"abc.{NOT_COMPLETED_CHECKSUM}").rename(md5_dir / "abc.txt")
+
+    dstore.drop(unique_id="abc")
+
+    assert _checksums(dstore) == []
+
+
+@pytest.mark.parametrize("suffix", ["fast?", "fast[a]"])
+def test_drop_under_a_suffix_with_other_wildcards(tmp_dir, suffix):
+    source = tmp_dir / "wild"
+    dstore = DataStoreDirectory(source, suffix=suffix, mode=OVERWRITE)
+    (source / "abc.fasta").write_text(">abc\nACGT\n")
+    assert _names(dstore) == ["abc.fasta"]
+
+    dstore.drop(unique_id="abc")
+
+    assert not (source / "abc.fasta").exists()
+
+
 def test_drop_from_a_compressed_store(tmp_dir):
     dstore = DataStoreDirectory(tmp_dir / "gz", suffix="fasta.gz", mode=OVERWRITE)
     dstore.write(unique_id="abc", data=">abc\nACGT\n")
