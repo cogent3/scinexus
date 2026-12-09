@@ -163,6 +163,20 @@ def _check_compression(unique_id: str, suffix: str) -> None:
     raise ValueError(msg)
 
 
+def _files_named(folder: Path, name: str) -> list[Path]:
+    """the file in folder with exactly this name, if there is one"""
+    # listed and compared by name because exists() and glob fold case on
+    # Windows
+    if not folder.is_dir():
+        return []
+    return [p for p in folder.iterdir() if p.name == name]
+
+
+def _has_wildcard(suffix: str) -> bool:
+    """whether the suffix is a pattern, as _is_record matches it"""
+    return any(char in suffix for char in "*?[")
+
+
 def _checksum_name(unique_id: str, *, completed: bool) -> str:
     """the file a record's checksum is kept in"""
     suffix = COMPLETED_CHECKSUM if completed else NOT_COMPLETED_CHECKSUM
@@ -835,25 +849,27 @@ class DataStoreDirectory(DataStoreABC):
         if Path(unique_id).parts[:-1] not in ((), (NOT_COMPLETED_TABLE,)):
             msg = f"identifier {unique_id!r} does not name a record in this store"
             raise ValueError(msg)
-        _check_identifier(unique_id)
+        stem = self._stem(unique_id)
+        _check_identifier(unique_id, stem)
 
-        stem = _record_stem(unique_id)
-        pattern = glob.escape(stem)
         with self._cache_lock:
             # read from the directories rather than the member properties,
-            # which limit truncates. the name test is exact because a glob
-            # folds case on Windows
-            completed = [
-                p
-                for p in self.source.glob(f"{pattern}.*")
-                if _is_record(p.name, self.suffix) and _record_stem(p.name) == stem
-            ]
-            not_completed = [
-                p
-                for p in (self.source / NOT_COMPLETED_TABLE).glob(f"{pattern}.json")
-                if p.name == f"{stem}.json"
-            ]
-            if not completed and not not_completed:
+            # which limit truncates
+            if _has_wildcard(self.suffix):
+                # a wildcard suffix has no one name to look for, so every
+                # compression it admits is matched by stem
+                completed = [
+                    p
+                    for p in self.source.glob(f"{glob.escape(stem)}.*")
+                    if _is_record(p.name, self.suffix) and _record_stem(p.name) == stem
+                ]
+            else:
+                completed = _files_named(self.source, f"{stem}.{self.suffix}")
+            not_completed = _files_named(
+                self.source / NOT_COMPLETED_TABLE, f"{stem}.json"
+            )
+            removed = completed + not_completed
+            if not removed:
                 if missing_ok:
                     return
                 msg = f"no record named {unique_id!r}"
@@ -863,7 +879,8 @@ class DataStoreDirectory(DataStoreABC):
                 self._unlink_with_checksum(path, completed=True)
             for path in not_completed:
                 self._unlink_with_checksum(path, completed=False)
-            self._unlink_unowned_legacy_checksums([stem])
+            # shared checksums were named for each file's own stem
+            self._unlink_unowned_legacy_checksums(_record_stem(p.name) for p in removed)
             self._completed = []
             self._not_completed = []
 
