@@ -875,14 +875,19 @@ class DataStoreDirectory(DataStoreABC):
                 msg = f"no record named {unique_id!r}"
                 raise KeyError(msg)
 
-            for path in completed:
-                self._unlink_with_checksum(path, completed=True)
-            for path in not_completed:
-                self._unlink_with_checksum(path, completed=False)
-            # shared checksums were named for each file's own stem
-            self._unlink_unowned_legacy_checksums(_record_stem(p.name) for p in removed)
-            self._completed = []
-            self._not_completed = []
+            try:
+                for path in completed:
+                    self._unlink_with_checksum(path, completed=True)
+                for path in not_completed:
+                    self._unlink_with_checksum(path, completed=False)
+                # shared checksums were named for each file's own stem
+                self._unlink_unowned_legacy_checksums(
+                    _record_stem(p.name) for p in removed
+                )
+            finally:
+                # a delete that raises may follow one that succeeded
+                self._completed = []
+                self._not_completed = []
 
     @property
     def logs(self) -> list[DataMemberABC]:
