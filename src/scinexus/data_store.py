@@ -22,7 +22,7 @@ from scinexus.io_util import get_format_suffixes, open_
 from scinexus.parallel import is_master_process
 
 if TYPE_CHECKING:  # pragma: no cover
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from typing import Any, Self
 
     from citeable import CitationBase
@@ -748,41 +748,26 @@ class DataStoreDirectory(DataStoreABC):
         # same form. built once: write() drops a twin on every call
         wanted = _member_id(NOT_COMPLETED_TABLE, target) if target else ""
         nc_dir = self.source / NOT_COMPLETED_TABLE
-        md5_dir = self.source / MD5_TABLE
         # the removals and the reset are one region, so a scan cannot run
         # against a half-emptied directory. it does NOT stop a caller that
         # already holds the list from watching it shrink: the members are
         # removed from that list rather than it being rebound. nor is it
         # atomic -- an unlink can still raise and leave it torn
         with self._cache_lock:
-            # built only if a file under the shared name turns up, which
-            # takes a scan and is worth nothing in a store without one
-            completed_stems: set[str] | None = None
+            dropped: list[str] = []
             for m in list(self.not_completed):
                 # exact: an endswith test also matches a record whose name
                 # merely ends with this one, such as abc1.json for c1.json
                 if wanted and m.unique_id != wanted:
                     continue
 
-                file = nc_dir / Path(m.unique_id).name
-                file.unlink()
-                # a checksum is optional -- md5() returns None without one
-                # and _validate counts it under md5_missing -- so a record
-                # that has none is still droppable
-                md5_file = md5_dir / _checksum_name(m.unique_id, completed=False)
-                md5_file.unlink(missing_ok=True)
-                # a file under the name both kinds shared is this record's
-                # only when no completed record carries the stem. with one
-                # there it cannot be attributed, and leaving it would have
-                # it answer for that record once this one is gone
-                legacy = md5_dir / _legacy_checksum_name(m.unique_id)
-                if legacy.exists():
-                    if completed_stems is None:
-                        completed_stems = self._stems_on_disk("", self.suffix)
-                    if _record_stem(m.unique_id) not in completed_stems:
-                        legacy.unlink()
+                self._unlink_with_checksum(
+                    nc_dir / Path(m.unique_id).name, completed=False
+                )
+                dropped.append(_record_stem(m.unique_id))
                 self.not_completed.remove(m)
 
+            self._unlink_unowned_legacy_checksums(dropped)
             if not target:
                 # reset _not_completed to force not_completed to rebuild it.
                 # limit makes it a view, so the rebuild may show records
@@ -1025,6 +1010,38 @@ class DataStoreDirectory(DataStoreABC):
         # name, so nothing has to be rewritten for it to be readable
         legacy = self.source / MD5_TABLE / _legacy_checksum_name(unique_id)
         return legacy.read_text() if legacy.exists() else None
+
+    def _unlink_with_checksum(self, path: Path, *, completed: bool) -> None:
+        """delete a record file and the checksum named for its kind"""
+        path.unlink()
+        # a checksum is optional -- md5() returns None without one and
+        # _validate counts it under md5_missing -- so a record that has none
+        # is still deleted
+        checksum = _checksum_name(path.name, completed=completed)
+        (self.source / MD5_TABLE / checksum).unlink(missing_ok=True)
+
+    def _unlink_unowned_legacy_checksums(self, stems: Iterable[str]) -> None:
+        """delete the shared checksum of each stem no stored record carries
+
+        Called after the records are deleted. A file under the name both
+        kinds shared cannot be attributed while either kind still carries
+        the stem, and leaving it lets it answer for that record.
+        """
+        md5_dir = self.source / MD5_TABLE
+        legacies = [
+            path
+            for stem in set(stems)
+            if (path := md5_dir / f"{stem}.{LEGACY_CHECKSUM}").exists()
+        ]
+        # a scan, so only made for a store that still holds such a file
+        if not legacies:
+            return
+        kept = self._stems_on_disk("", self.suffix) | self._stems_on_disk(
+            NOT_COMPLETED_TABLE, "json"
+        )
+        for legacy in legacies:
+            if legacy.name.removesuffix(f".{LEGACY_CHECKSUM}") not in kept:
+                legacy.unlink()
 
     def _stems_on_disk(self, subdir: str, suffix: str) -> set[str]:
         """stems of every record stored in subdir, whatever limit hides"""
