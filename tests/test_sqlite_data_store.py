@@ -440,6 +440,45 @@ def test_write_success_replaces_not_completed(tmp_dir):
     dstore.close()
 
 
+def _kinds(dstore):
+    return (
+        [m.unique_id for m in dstore.completed],
+        [m.unique_id for m in dstore.not_completed],
+    )
+
+
+def test_write_not_completed_replaces_completed(tmp_dir):
+    """in mode w a failure replaces the completed record it is written over"""
+    path = tmp_dir / "test_replace_completed.sqlitedb"
+    failed = NotCompleted(NotCompletedType.FAIL, "dummy", "msg", source="r1")
+    dstore = DataStoreSqlite(path, mode=OVERWRITE)
+    dstore.write(unique_id="r1", data="completed data")
+    dstore.write(unique_id="r2", data="other data")
+
+    dstore.write_not_completed(unique_id="r1", data=failed.to_json())
+
+    assert _kinds(dstore) == (["r2"], ["r1"])
+    assert dstore.read("r1") == failed.to_json()
+    dstore.close()
+
+    reopened = DataStoreSqlite(path, mode=READONLY)
+    assert _kinds(reopened) == (["r2"], ["r1"])
+    assert reopened.read("r1") == failed.to_json()
+    reopened.close()
+
+
+def test_write_not_completed_twice_lists_one_member(tmp_dir):
+    """a failure written over itself is still one record"""
+    path = tmp_dir / "test_nc_twice.sqlitedb"
+    dstore = DataStoreSqlite(path, mode=OVERWRITE)
+    dstore.write_not_completed(unique_id="r1", data='{"first": 1}')
+    dstore.write_not_completed(unique_id="r1", data='{"second": 2}')
+
+    assert _kinds(dstore) == ([], ["r1"])
+    assert dstore.read("r1") == '{"second": 2}'
+    dstore.close()
+
+
 def test_read_log(tmp_dir, DATA_DIR):
     path = tmp_dir / "test_readlog.sqlitedb"
     dstore = DataStoreSqlite(path, mode=OVERWRITE)
