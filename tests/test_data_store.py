@@ -970,17 +970,44 @@ def test_zipped_member_ids_are_spelled_the_same_on_every_platform(
     assert [m.unique_id for m in zipped_full.logs] == ["logs/scitrack.log"]
 
 
-def test_contains_keeps_the_kinds_and_the_case_apart(w_dstore):
-    """`in` names one exact record, not every record sharing its stem"""
+def test_contains_keeps_the_case_apart(w_dstore):
+    """`in` matches a record's name exactly, case included"""
     # PureWindowsPath equality is case insensitive, so comparing Path
     # objects would make these one record on Windows and two on POSIX
     record = NotCompleted(NotCompletedType.ERROR, "location", "message", source="nc1")
     w_dstore.write_not_completed(unique_id="nc1", data=record.to_json())
 
-    assert "nc1" not in w_dstore
-    assert "nc1.fasta" not in w_dstore
+    assert "NC1" not in w_dstore
     assert str(Path(NOT_COMPLETED_TABLE) / "NC1.json") not in w_dstore
     assert str(Path(NOT_COMPLETED_TABLE) / "nc1.json") in w_dstore
+
+
+@pytest.mark.parametrize("identifier", ["nc1", "nc1.fasta"])
+def test_contains_finds_a_not_completed_record_by_input_name(w_dstore, identifier):
+    """an input that failed is in the store, as one that completed is"""
+    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source="nc1")
+    w_dstore.write_not_completed(unique_id="nc1", data=record.to_json())
+
+    assert identifier in w_dstore
+
+
+def test_contains_takes_a_member_id_with_a_subdir_exactly(w_dstore):
+    """a member id naming its subdirectory is not completed to another name"""
+    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source="nc1")
+    w_dstore.write_not_completed(unique_id="nc1", data=record.to_json())
+
+    assert f"{NOT_COMPLETED_TABLE}/nc1" not in w_dstore
+
+
+def test_contains_finds_a_not_completed_record_under_an_unsplittable_suffix(
+    tmp_dir,
+):
+    """the not-completed name is derived as the store derives it on writing"""
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+
+    assert "abc" in dstore
+    assert "abc.custom.data" in dstore
 
 
 @pytest.mark.parametrize("identifier", [None, 1, Path("nc1.json"), object()])
