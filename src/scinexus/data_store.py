@@ -778,9 +778,7 @@ class DataStoreDirectory(DataStoreABC):
                 legacy = md5_dir / _legacy_checksum_name(m.unique_id)
                 if legacy.exists():
                     if completed_stems is None:
-                        completed_stems = {
-                            _record_stem(c.unique_id) for c in self.completed
-                        }
+                        completed_stems = self._stems_on_disk("", self.suffix)
                     if _record_stem(m.unique_id) not in completed_stems:
                         legacy.unlink()
                 self.not_completed.remove(m)
@@ -1028,6 +1026,14 @@ class DataStoreDirectory(DataStoreABC):
         legacy = self.source / MD5_TABLE / _legacy_checksum_name(unique_id)
         return legacy.read_text() if legacy.exists() else None
 
+    def _stems_on_disk(self, subdir: str, suffix: str) -> set[str]:
+        """stems of every record stored in subdir, whatever limit hides"""
+        return {
+            _record_stem(p.name)
+            for p in (self.source / subdir).glob("*")
+            if _is_record(p.name, suffix)
+        }
+
     def _count_legacy_checksums(self) -> int:
         md5_dir = self.source / MD5_TABLE
         return sum(_is_record(p.name, LEGACY_CHECKSUM) for p in md5_dir.glob("*"))
@@ -1062,16 +1068,8 @@ class DataStoreDirectory(DataStoreABC):
         # which limit truncates and which answer from a cache another
         # writer cannot have updated. attributing a file to a record that
         # is merely out of view is the guess this exists to avoid
-        completed = {
-            _record_stem(p.name)
-            for p in self.source.glob("*")
-            if _is_record(p.name, self.suffix)
-        }
-        not_completed = {
-            _record_stem(p.name)
-            for p in (self.source / NOT_COMPLETED_TABLE).glob("*")
-            if _is_record(p.name, "json")
-        }
+        completed = self._stems_on_disk("", self.suffix)
+        not_completed = self._stems_on_disk(NOT_COMPLETED_TABLE, "json")
 
         migrated = 0
         ambiguous: list[str] = []
