@@ -406,6 +406,11 @@ class DataStoreABC(LockMixin, ABC):
             msg = "datastore is readonly"
             raise OSError(msg)
 
+    def _check_droppable(self) -> None:
+        if self.mode is not OVERWRITE:
+            msg = 'dropping a record removes it from the store, which needs mode="w"'
+            raise OSError(msg)
+
     def _check_writable(self, unique_id: str) -> None:
         self._refuse_readonly()
         if unique_id in self and self.mode is APPEND:
@@ -842,10 +847,7 @@ class DataStoreDirectory(DataStoreABC):
         Not safe if another thread writes a record of the same
         name.
         """
-        if self.mode is not OVERWRITE:
-            msg = 'dropping a record removes it from the store, which needs mode="w"'
-            raise OSError(msg)
-
+        self._check_droppable()
         if Path(unique_id).parts[:-1] not in ((), (NOT_COMPLETED_TABLE,)):
             msg = f"identifier {unique_id!r} does not name a record in this store"
             raise ValueError(msg)

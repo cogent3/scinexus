@@ -38,6 +38,11 @@ NoneType = type(None)
 # dealing with python3.12 deprecation of datetime objects and their sqlite3 handling
 
 
+def _result_id(unique_id: str) -> str:
+    """the record id a result is stored under in the results table"""
+    return Path(unique_id).name if unique_id.startswith(RESULT_TABLE) else unique_id
+
+
 def _datetime_to_iso(timestamp: datetime.datetime) -> str:
     """timestamp in ISO 8601 format"""
     return timestamp.isoformat()
@@ -614,6 +619,50 @@ class DataStoreSqlite(DataStoreABC):
         self._execute(cmnd, vals)
         self._not_completed = []
 
+    def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
+        """remove the record with this id, completed or not, and its checksum
+
+        The id is read as write reads it and then matched exactly, so ``"r1"``
+        and ``"r1.fasta"`` name different records. Logs are not records and
+        are never dropped.
+
+        Parameters
+        ----------
+        unique_id
+            the record id, with or without a leading ``results/``
+        missing_ok
+            if False, raise KeyError when no record has this id
+
+        Raises
+        ------
+        OSError
+            unless the store was opened with ``mode="w"``, or if called from
+            a session other than the one that opened the store
+        ValueError
+            if unique_id names no record
+        KeyError
+            if no record has this id and missing_ok is False
+        """
+        self._check_droppable()
+        self._check_writing_session()
+        record_id = _result_id(unique_id)
+        _check_identifier(record_id)
+
+        with self._cache_lock:
+            found = self._fetchone(
+                f"SELECT record_id FROM {RESULT_TABLE} WHERE record_id=?",
+                (record_id,),
+            )
+            if found is None:
+                if missing_ok:
+                    return
+                msg = f"no record named {unique_id!r}"
+                raise KeyError(msg)
+
+            self._execute(f"DELETE FROM {RESULT_TABLE} WHERE record_id=?", (record_id,))
+            self._completed = []
+            self._not_completed = []
+
     @property
     def _lock_id(self) -> int | str | None:
         """returns lock_pid: an owner token, or a bare pid from an older version"""
@@ -763,8 +812,7 @@ class DataStoreSqlite(DataStoreABC):
 
     @extend_docstring_from(DataStoreDirectory.write)
     def write(self, *, unique_id: str, data: str | bytes) -> DataMemberABC:  # type: ignore[override]
-        if unique_id.startswith(RESULT_TABLE):
-            unique_id = Path(unique_id).name
+        unique_id = _result_id(unique_id)
 
         super().write(unique_id=unique_id, data=data)
 
@@ -800,8 +848,7 @@ class DataStoreSqlite(DataStoreABC):
     def write_not_completed(  # type: ignore[override]
         self, *, unique_id: str, data: str | bytes
     ) -> DataMemberABC:
-        if unique_id.startswith(RESULT_TABLE):
-            unique_id = Path(unique_id).name
+        unique_id = _result_id(unique_id)
 
         super().write_not_completed(unique_id=unique_id, data=data)
         member = self._write(
