@@ -127,7 +127,13 @@ def open_sqlite_db_ro(path: str | Path) -> sqlite3.Connection:
         check_same_thread=False,
     )
     db.row_factory = sqlite3.Row
-    if not has_valid_schema(db):
+    try:
+        valid = has_valid_schema(db)
+    except BaseException:
+        db.close()
+        raise
+    if not valid:
+        db.close()
         msg = "database does not have a valid schema"
         raise ValueError(msg)
     return db
