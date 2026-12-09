@@ -2525,3 +2525,202 @@ def test_concurrent_write_is_not_lost_from_the_cache(many_member_dir):
         sys.setswitchinterval(old_interval)
 
     assert missing == []
+
+
+def _failed_json(source):
+    return NotCompleted(
+        NotCompletedType.ERROR, "location", "message", source=source
+    ).to_json()
+
+
+@pytest.fixture
+def twin_dstore(w_dstore):
+    """abc is stored as both kinds, other only as completed, failed only not"""
+    w_dstore.write(unique_id="abc", data=">abc\nACGT\n")
+    w_dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+    w_dstore.write(unique_id="other", data=">other\nACGT\n")
+    w_dstore.write_not_completed(unique_id="failed", data=_failed_json("failed"))
+    return w_dstore
+
+
+def _names(dstore):
+    return sorted(m.unique_id for m in dstore.members)
+
+
+def _checksums(dstore):
+    return sorted(p.name for p in (dstore.source / MD5_TABLE).glob("*"))
+
+
+@pytest.mark.parametrize(
+    "unique_id",
+    ["abc", "abc.fasta", "abc.json", f"{NOT_COMPLETED_TABLE}/abc.json"],
+)
+def test_drop_removes_both_kinds_and_their_checksums(twin_dstore, unique_id):
+    twin_dstore.drop(unique_id=unique_id)
+
+    assert _names(twin_dstore) == [f"{NOT_COMPLETED_TABLE}/failed.json", "other.fasta"]
+    assert _checksums(twin_dstore) == [
+        f"failed.{NOT_COMPLETED_CHECKSUM}",
+        f"other.{COMPLETED_CHECKSUM}",
+    ]
+    assert "abc" not in twin_dstore
+
+
+def test_drop_a_completed_record(twin_dstore):
+    twin_dstore.drop(unique_id="other")
+
+    assert not (twin_dstore.source / "other.fasta").exists()
+    assert f"other.{COMPLETED_CHECKSUM}" not in _checksums(twin_dstore)
+    assert "other.fasta" not in _names(twin_dstore)
+
+
+def test_drop_a_not_completed_record(twin_dstore):
+    twin_dstore.drop(unique_id="failed")
+
+    assert not (twin_dstore.source / NOT_COMPLETED_TABLE / "failed.json").exists()
+    assert f"failed.{NOT_COMPLETED_CHECKSUM}" not in _checksums(twin_dstore)
+    assert len(twin_dstore.not_completed) == 1
+
+
+def test_drop_a_missing_record_raises(twin_dstore):
+    before = _names(twin_dstore)
+
+    with pytest.raises(KeyError, match="nope"):
+        twin_dstore.drop(unique_id="nope")
+
+    assert _names(twin_dstore) == before
+
+
+def test_drop_a_missing_record_when_missing_is_ok(twin_dstore):
+    before = _names(twin_dstore)
+
+    twin_dstore.drop(unique_id="nope", missing_ok=True)
+
+    assert _names(twin_dstore) == before
+
+
+@pytest.mark.parametrize("mode", [READONLY, APPEND])
+def test_drop_needs_write_mode(twin_dstore, mode):
+    dstore = DataStoreDirectory(twin_dstore.source, suffix="fasta", mode=mode)
+
+    with pytest.raises(OSError, match='mode="w"'):
+        dstore.drop(unique_id="abc")
+
+    assert (twin_dstore.source / "abc.fasta").exists()
+
+
+@pytest.mark.parametrize(
+    "unique_id",
+    [
+        f"{data_store.LOG_TABLE}/abc.log",
+        f"{MD5_TABLE}/abc.{COMPLETED_CHECKSUM}",
+        "elsewhere/abc.fasta",
+        f"{NOT_COMPLETED_TABLE}/deeper/abc.json",
+    ],
+)
+def test_drop_refuses_an_id_outside_the_record_folders(twin_dstore, unique_id):
+    with pytest.raises(ValueError, match="record"):
+        twin_dstore.drop(unique_id=unique_id)
+
+    assert (twin_dstore.source / "abc.fasta").exists()
+
+
+@pytest.mark.parametrize("unique_id", ["", ".fasta", ".hidden"])
+def test_drop_refuses_an_id_with_nothing_to_name_a_record_by(twin_dstore, unique_id):
+    with pytest.raises(ValueError, match="names no record"):
+        twin_dstore.drop(unique_id=unique_id)
+
+
+def test_drop_reaches_a_record_the_limit_hides(twin_dstore):
+    dstore = DataStoreDirectory(
+        twin_dstore.source, suffix="fasta", mode=OVERWRITE, limit=1
+    )
+    shown = {Path(m.unique_id).stem for m in dstore.completed}
+    hidden = next(stem for stem in ("abc", "other") if stem not in shown)
+
+    dstore.drop(unique_id=hidden)
+
+    assert not (dstore.source / f"{hidden}.fasta").exists()
+
+
+def test_drop_removes_every_compression_a_wildcard_suffix_holds(tmp_dir):
+    source = tmp_dir / "wild"
+    dstore = DataStoreDirectory(source, suffix="fasta*", mode=OVERWRITE)
+    (source / "abc.fasta").write_text(">abc\nACGT\n")
+    (source / "abc.fasta.gz").write_bytes(b"")
+    (source / "abcd.fasta").write_text(">abcd\nACGT\n")
+
+    dstore.drop(unique_id="abc")
+
+    assert sorted(p.name for p in source.glob("*.fasta*")) == ["abcd.fasta"]
+
+
+def test_drop_from_a_compressed_store(tmp_dir):
+    dstore = DataStoreDirectory(tmp_dir / "gz", suffix="fasta.gz", mode=OVERWRITE)
+    dstore.write(unique_id="abc", data=">abc\nACGT\n")
+
+    dstore.drop(unique_id="abc.fasta")
+
+    assert len(dstore) == 0
+    assert _checksums(dstore) == []
+
+
+def test_drop_leaves_a_record_whose_name_only_starts_the_same(twin_dstore):
+    (twin_dstore.source / "abc.d.fasta").write_text(">abc.d\nACGT\n")
+
+    twin_dstore.drop(unique_id="abc")
+
+    assert (twin_dstore.source / "abc.d.fasta").exists()
+
+
+def test_drop_an_id_that_looks_like_a_glob(w_dstore):
+    w_dstore.write(unique_id="a[1]", data=">a\nACGT\n")
+    w_dstore.write(unique_id="a1", data=">a\nACGT\n")
+
+    w_dstore.drop(unique_id="a[1]")
+
+    assert _names(w_dstore) == ["a1.fasta"]
+
+
+def test_drop_removes_a_shared_checksum_once_both_kinds_are_gone(twin_dstore):
+    md5_dir = twin_dstore.source / MD5_TABLE
+    for stem in ("abc", "other"):
+        (md5_dir / f"{stem}.{COMPLETED_CHECKSUM}").rename(md5_dir / f"{stem}.txt")
+
+    twin_dstore.drop(unique_id="abc")
+
+    assert not (md5_dir / "abc.txt").exists()
+    assert (md5_dir / "other.txt").exists()
+
+
+def test_drop_leaves_the_store_valid(twin_dstore):
+    twin_dstore.drop(unique_id="abc")
+
+    got = twin_dstore.validate()
+
+    assert got["md5_correct"] == 2
+    assert got["md5_incorrect"] == 0
+    assert got["md5_missing"] == 0
+
+
+def test_dropping_a_not_completed_id_matches_on_every_platform(
+    twin_dstore, monkeypatch
+):
+    monkeypatch.setattr(data_store, "Path", PureWindowsPath)
+
+    twin_dstore.drop(unique_id=f"{NOT_COMPLETED_TABLE}\\failed.json")
+
+    assert not (twin_dstore.source / NOT_COMPLETED_TABLE / "failed.json").exists()
+
+
+def test_base_drop_warns_and_does_nothing():
+    ds = _make_minimal_ds()
+
+    with pytest.warns(UserWarning, match="does not support dropping"):
+        ds.drop(unique_id="x")
+
+
+def test_zipped_drop_raises(zipped_basic):
+    zipped = ReadOnlyDataStoreZipped(zipped_basic, suffix="fasta")
+    with pytest.raises(TypeError, match="read only"):
+        zipped.drop(unique_id="x")
