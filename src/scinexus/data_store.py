@@ -363,8 +363,12 @@ class DataStoreABC(LockMixin, ABC):
         if not isinstance(identifier, str):
             return False
 
-        wanted = Path(identifier).parts
-        return any(Path(m.unique_id).parts == wanted for m in self)
+        return self._holds(identifier)
+
+    def _holds(self, *member_ids: str) -> bool:
+        """whether any of member_ids is exactly the id of a member"""
+        wanted = {Path(member_id).parts for member_id in member_ids}
+        return any(Path(m.unique_id).parts in wanted for m in self)
 
     @abstractmethod
     def read(self, unique_id: str) -> str | bytes: ...
@@ -413,7 +417,7 @@ class DataStoreABC(LockMixin, ABC):
 
     def _check_writable(self, unique_id: str) -> None:
         self._refuse_readonly()
-        if unique_id in self and self.mode is APPEND:
+        if self._holds(unique_id) and self.mode is APPEND:
             msg = "cannot overwrite existing record in append mode"
             raise OSError(msg)
 
@@ -729,11 +733,14 @@ class DataStoreDirectory(DataStoreABC):
     def __contains__(self, item: object) -> bool:
         if not isinstance(item, str):
             return False
-        # an item naming a subdirectory is a member id, exact as given. the
-        # completion below is for bare caller input such as "brca1"
-        if not Path(item).parent.name and not _special_suffixes.search(item):
-            item = f"{item}.{self.suffix}" if self.suffix not in item else item
-        return super().__contains__(item)
+        # an item naming a subdirectory is a member id, exact as given
+        if Path(item).parent.name or _special_suffixes.search(item):
+            return self._holds(item)
+        # a bare input name such as "brca1" is in the store whether its
+        # record completed or failed
+        completed = f"{item}.{self.suffix}" if self.suffix not in item else item
+        failed = _member_id(NOT_COMPLETED_TABLE, self._record_name(item, "json")[0])
+        return self._holds(completed, failed)
 
     def _source_check_create(self, mode: Mode) -> None:
         if not is_master_process():
@@ -999,7 +1006,7 @@ class DataStoreDirectory(DataStoreABC):
         _check_compression(given, suffix)
         # unique_id names a completed record whatever subdir holds, so this
         # can only speak for completed ones
-        if not subdir and suffix != "log" and unique_id in self:
+        if not subdir and suffix != "log" and self._holds(unique_id):
             return None
         # the newline is named for every suffix, not just the plain one.
         # the default of None is universal newlines, which on a write turns

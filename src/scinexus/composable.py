@@ -915,7 +915,9 @@ class WriterApp(ComposableApp[T, R]):
         Notes
         -----
         This is an append only function, meaning that if a member already exists
-        in self.data_store for an input, it is skipped.
+        in self.data_store for an input, it is skipped. That holds for an input
+        that failed as well as one that completed. To run failed inputs again,
+        remove their records with ``self.data_store.drop_not_completed()``.
 
         If run in parallel, this instance spawns workers and aggregates results.
         """
@@ -941,8 +943,6 @@ class WriterApp(ComposableApp[T, R]):
                 msg = f"non-unique identifier {input_id!r} detected in data"
                 raise ValueError(msg)
             if input_id in self.data_store:
-                # we are assuming that this query returns True only when
-                # an input_id is completed, we will not hit this if not_completed
                 continue
             inputs[input_id] = m
 
