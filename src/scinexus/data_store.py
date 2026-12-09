@@ -831,6 +831,18 @@ class DataStoreDirectory(DataStoreABC):
                 # this pass was not asked about
                 self._not_completed: list[DataMemberABC] = []
 
+    def _drop_completed(self, unique_id: str) -> None:
+        wanted = self._record_name(unique_id, self.suffix)[0]
+        # looked for on disk, since limit can hide it from the member list
+        path = self.source / wanted
+        with self._cache_lock:
+            if not path.exists():
+                return
+            self._unlink_with_checksum(path, completed=True)
+            self._unlink_unowned_legacy_checksums([_record_stem(wanted)])
+            for m in [m for m in self._completed if m.unique_id == wanted]:
+                self._completed.remove(m)
+
     def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
         """remove every record with this name, completed or not, and their checksums
 
@@ -1087,6 +1099,8 @@ class DataStoreDirectory(DataStoreABC):
     def write_not_completed(self, *, unique_id: str, data: str) -> DataMember:  # type: ignore[override]
         """writes a not completed record as json
 
+        Replaces any completed record of this identifier.
+
         Parameters
         ----------
         unique_id
@@ -1111,9 +1125,12 @@ class DataStoreDirectory(DataStoreABC):
             suffix="json",
             data=data,
         )
-        # never None for this subdir, but _write is typed to allow it
-        if member is not None:
-            with self._cache_lock:
+        # one region: the record leaves completed and enters not_completed
+        # together, so no reader finds it in neither
+        with self._cache_lock:
+            self._drop_completed(unique_id)
+            # never None for this subdir, but _write is typed to allow it
+            if member is not None:
                 self._append_once(self._not_completed, member)
         return member  # type: ignore[return-value]
 
