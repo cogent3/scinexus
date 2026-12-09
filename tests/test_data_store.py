@@ -1104,6 +1104,27 @@ def test_dropping_keeps_a_shared_checksum_a_completed_record_may_own(tmp_dir):
     assert dstore.md5("id_0.fasta") == get_text_hexdigest(done)
 
 
+def test_dropping_keeps_a_shared_checksum_owned_past_the_limit(tmp_dir):
+    """a completed record the limit hides still keeps its shared checksum"""
+    source = tmp_dir / "sharedhidden"
+    (source / MD5_TABLE).mkdir(parents=True)
+    (source / NOT_COMPLETED_TABLE).mkdir(parents=True)
+    for i in range(4):
+        (source / f"id_{i}.fasta").write_text(f">s{i}\nACGT\n")
+    dstore = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE, limit=1)
+    shown = {Path(m.unique_id).stem for m in dstore.completed}
+    hidden = next(f"id_{i}" for i in range(4) if f"id_{i}" not in shown)
+    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source=hidden)
+    (source / NOT_COMPLETED_TABLE / f"{hidden}.json").write_text(record.to_json())
+    legacy = source / MD5_TABLE / f"{hidden}.txt"
+    legacy.write_text(get_text_hexdigest((source / f"{hidden}.fasta").read_text()))
+
+    dstore.drop_not_completed()
+
+    assert not (source / NOT_COMPLETED_TABLE / f"{hidden}.json").exists()
+    assert legacy.exists()
+
+
 def test_zipped_md5_falls_back_to_the_older_checksum_name(tmp_dir):
     """the same fallback works inside an archive, which cannot be renamed"""
     source = tmp_dir / "ziplegacy"
