@@ -4,6 +4,7 @@ import os
 import sqlite3
 import sys
 import threading
+import warnings
 from pathlib import Path, PureWindowsPath
 from pickle import dumps, loads
 
@@ -215,6 +216,137 @@ def test_drop_not_completed(nc_objects):
     assert len(dstore.not_completed) == len(nc_objects)
     dstore.drop_not_completed()
     assert len(dstore.not_completed) == 0
+
+
+def test_drop_not_completed_refuses_a_read_only_store(tmp_dir, nc_objects):
+    path = tmp_dir / "ro_drop.sqlitedb"
+    dstore = DataStoreSqlite(path, mode=OVERWRITE)
+    for unique_id, obj in nc_objects.items():
+        dstore.write_not_completed(data=obj.to_json(), unique_id=unique_id)
+    dstore.close()
+
+    ro = DataStoreSqlite(path, mode=READONLY)
+    with pytest.raises(OSError, match="readonly"):
+        ro.drop_not_completed()
+    with pytest.raises(OSError, match="readonly"):
+        ro.drop_not_completed(unique_id="id_0")
+    assert len(ro.not_completed) == len(nc_objects)
+    ro.close()
+
+
+def _failed_json(source):
+    return NotCompleted(
+        NotCompletedType.ERROR, "location", "message", source=source
+    ).to_json()
+
+
+@pytest.fixture
+def drop_store(tmp_dir):
+    """r1 and r2 completed, nc1 not completed"""
+    dstore = DataStoreSqlite(tmp_dir / "drop.sqlitedb", mode=OVERWRITE)
+    dstore.write(unique_id="r1", data="d1")
+    dstore.write(unique_id="r2", data="d2")
+    dstore.write_not_completed(unique_id="nc1", data=_failed_json("nc1"))
+    yield dstore
+    dstore.close()
+
+
+def _record_ids(dstore):
+    rows = dstore.db.execute(f"SELECT record_id FROM {RESULT_TABLE}").fetchall()
+    return sorted(r["record_id"] for r in rows)
+
+
+@pytest.mark.parametrize("unique_id", ["r1", f"{RESULT_TABLE}/r1"])
+def test_drop_a_completed_record(drop_store, unique_id):
+    drop_store.drop(unique_id=unique_id)
+
+    assert _record_ids(drop_store) == ["nc1", "r2"]
+    assert [m.unique_id for m in drop_store.completed] == ["r2"]
+    assert drop_store.md5("r1") is None
+
+
+def test_drop_a_not_completed_record(drop_store):
+    drop_store.drop(unique_id="nc1")
+
+    assert _record_ids(drop_store) == ["r1", "r2"]
+    assert drop_store.not_completed == []
+
+
+def test_drop_matches_the_id_exactly(drop_store):
+    with pytest.raises(KeyError, match="r1.fasta"):
+        drop_store.drop(unique_id="r1.fasta")
+
+    assert _record_ids(drop_store) == ["nc1", "r1", "r2"]
+
+
+def test_drop_a_missing_record_when_missing_is_ok(drop_store):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        drop_store.drop(unique_id="nope", missing_ok=True)
+
+    assert _record_ids(drop_store) == ["nc1", "r1", "r2"]
+
+
+@pytest.mark.parametrize(
+    ("written", "dropped"),
+    [
+        ("./r3", "./r3"),
+        ("r3/", "r3/"),
+        ("a/b", "a/b"),
+        (f"{RESULT_TABLE}/a/b", f"{RESULT_TABLE}/a/b"),
+        (f"{RESULT_TABLE}/a/b", "b"),
+    ],
+)
+def test_drop_reads_the_id_as_write_does(drop_store, written, dropped):
+    drop_store.write(unique_id=written, data="d3")
+
+    drop_store.drop(unique_id=dropped)
+
+    assert _record_ids(drop_store) == ["nc1", "r1", "r2"]
+
+
+def test_drop_never_reaches_a_log(drop_store):
+    drop_store.write_log(unique_id="run.log", data="2024-01-01\tsetup\n")
+
+    with pytest.raises(KeyError):
+        drop_store.drop(unique_id=f"{LOG_TABLE}/run.log")
+
+    assert [m.unique_id for m in drop_store.logs] == [f"{LOG_TABLE}/run.log"]
+
+
+@pytest.mark.parametrize("mode", [READONLY, APPEND])
+def test_drop_needs_write_mode(tmp_dir, mode):
+    path = tmp_dir / "drop_mode.sqlitedb"
+    dstore = DataStoreSqlite(path, mode=OVERWRITE)
+    dstore.write(unique_id="r1", data="d1")
+    dstore.close()
+
+    other = DataStoreSqlite(path, mode=mode)
+    with pytest.raises(OSError, match='mode="w"'):
+        other.drop(unique_id="r1")
+    assert [m.unique_id for m in other.completed] == ["r1"]
+    other.close()
+
+
+@pytest.mark.parametrize("unique_id", ["", ".hidden"])
+def test_drop_refuses_an_id_with_nothing_to_name_a_record_by(drop_store, unique_id):
+    with pytest.raises(ValueError, match="names no record"):
+        drop_store.drop(unique_id=unique_id)
+
+
+def test_drop_from_another_session_is_refused(drop_store):
+    refused = []
+
+    def drop_elsewhere():
+        try:
+            drop_store.drop(unique_id="r1")
+        except OSError as err:
+            refused.append(str(err))
+
+    _run_on_one_worker(drop_elsewhere)
+
+    assert len(refused) == 1
+    assert _record_ids(drop_store) == ["nc1", "r1", "r2"]
 
 
 def test_contains(tmp_dir):

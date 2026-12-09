@@ -84,9 +84,9 @@ m.read()[:20]  # (5)!
 
 ### Making a writeable data store
 
-The creation of a writeable data store is specified with `mode="w"`, or (to append) `mode="a"`. In the former case, any existing records are overwritten. In the latter case, existing records are ignored.
+The creation of a writeable data store is specified with `mode="w"`, or (to append) `mode="a"`. In the former case, any existing records are overwritten. In the latter case, existing records are ignored. Only `mode="w"` can remove records (see [Removing records](#removing-records)).
 
-In a directory store, the `suffix` you open with names every *completed* record it writes. The identifier you pass to `write()` supplies the stem only, so `"brca1"`, `"brca1.fa"` and `"brca1.genbank"` all become `brca1.fasta` in a store opened with `suffix="fasta"`. Not-completed records, logs and checksums are kept in their own subdirectories under their own extensions, and the store's suffix does not apply to them.
+In a directory store, the `suffix` you open with names every *completed* record it writes. The identifier you pass to `write()` supplies the stem only, so `"brca1"`, `"brca1.fa"` and `"brca1.genbank"` all become `brca1.fasta` in a store opened with `suffix="fasta"`. A suffix of your own works the same way. In a store opened with `suffix="custom.data"`, `"brca1"` and `"brca1.custom.data"` both become `brca1.custom.data`. Not-completed records, logs and checksums are kept in their own subdirectories under their own extensions, and the store's suffix does not apply to them.
 
 !!! warning "A compression suffix is refused, not replaced"
     Compression is the one part of the name that says how to read the record back, so a directory store will not quietly swap it. If the identifier names a compression the store does not write, `write()` raises `ValueError` rather than storing the record under a different name.
@@ -108,6 +108,25 @@ In a directory store, the `suffix` you open with names every *completed* record 
     ```
 
     Not-completed records are always plain `.json`, whatever the store's own suffix is, so a compressed identifier is refused there too — including in a `suffix="fasta.gz"` store, where `write()` accepts `"brca1.fasta.gz"` and `write_not_completed()` does not.
+
+### Removing records
+
+`drop()` removes a record and its checksum, whether the record completed or not. The store must be open with `mode="w"`.
+
+```python { notest }
+dstore = open_data_store("results", suffix="fasta", mode="w")
+dstore.drop(unique_id="brca1")  # (1)!
+dstore.drop(unique_id="nope")  # (2)!
+dstore.drop(unique_id="nope", missing_ok=True)  # (3)!
+```
+
+1. Removes `brca1.fasta` and `not_completed/brca1.json`, whichever exist, with their checksums. `"brca1.fasta"` and `"not_completed/brca1.json"` name the same record.
+2. Raises `KeyError`, since no record has this name.
+3. Does nothing.
+
+This is how to redo one result. `apply_to()` skips an input that already has a completed record in the store it writes to, so after dropping `brca1` a second run processes `brca1` again.
+
+In a `DataStoreSqlite`, the identifier is matched exactly as it was written, so `"brca1"` and `"brca1.fasta"` are two different records there. Logs are never dropped, and a zipped store refuses `drop()` because it is read only.
 
 ## `DataStoreSqlite` stores serialised data
 

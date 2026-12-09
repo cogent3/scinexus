@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import glob
 import inspect
 import json
 import re
@@ -22,7 +23,7 @@ from scinexus.io_util import get_format_suffixes, open_
 from scinexus.parallel import is_master_process
 
 if TYPE_CHECKING:  # pragma: no cover
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from typing import Any, Self
 
     from citeable import CitationBase
@@ -100,13 +101,16 @@ def _is_record(name: str, suffix: str) -> bool:
     return not name.startswith(".") and fnmatchcase(name, f"*.{suffix}")
 
 
-def _check_identifier(unique_id: str) -> None:
+def _check_identifier(unique_id: str, stem: str | None = None) -> None:
     """raise if the identifier has nothing to name a record by
 
     Parameters
     ----------
     unique_id
         identifier as given by the caller
+    stem
+        the stem the store names the record by, if not the one
+        _record_stem gives
 
     Raises
     ------
@@ -118,7 +122,7 @@ def _check_identifier(unique_id: str) -> None:
     A record is named by its stem. Every data store asks this, so the
     same identifier is a record in all of them or in none.
     """
-    stem = _record_stem(unique_id)
+    stem = _record_stem(unique_id) if stem is None else stem
     if stem.strip() and not stem.startswith("."):
         return
 
@@ -157,6 +161,20 @@ def _check_compression(unique_id: str, suffix: str) -> None:
         f"as .{suffix} carries {carries}"
     )
     raise ValueError(msg)
+
+
+def _files_named(folder: Path, name: str) -> list[Path]:
+    """the file in folder with exactly this name, if there is one"""
+    # listed and compared by name because exists() and glob fold case on
+    # Windows
+    if not folder.is_dir():
+        return []
+    return [p for p in folder.iterdir() if p.name == name]
+
+
+def _has_wildcard(suffix: str) -> bool:
+    """whether the suffix is a pattern, as _is_record matches it"""
+    return any(char in suffix for char in "*?[")
 
 
 def _checksum_name(unique_id: str, *, completed: bool) -> str:
@@ -383,10 +401,18 @@ class DataStoreABC(LockMixin, ABC):
         if member not in current:
             current.append(member)
 
-    def _check_writable(self, unique_id: str) -> None:
+    def _refuse_readonly(self) -> None:
         if self.mode is READONLY:
             msg = "datastore is readonly"
             raise OSError(msg)
+
+    def _check_droppable(self) -> None:
+        if self.mode is not OVERWRITE:
+            msg = 'dropping a record removes it from the store, which needs mode="w"'
+            raise OSError(msg)
+
+    def _check_writable(self, unique_id: str) -> None:
+        self._refuse_readonly()
         if unique_id in self and self.mode is APPEND:
             msg = "cannot overwrite existing record in append mode"
             raise OSError(msg)
@@ -477,6 +503,29 @@ class DataStoreABC(LockMixin, ABC):
 
     @abstractmethod
     def drop_not_completed(self, *, unique_id: str | None = None) -> None: ...
+
+    def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
+        """remove a record, completed or not, and its checksum
+
+        Parameters
+        ----------
+        unique_id
+            name of the record
+        missing_ok
+            in a store that supports this, if False, raise KeyError when no
+            record has this name
+
+        Notes
+        -----
+        Displays a UserWarning for a store that does not support this.
+        """
+        import warnings
+
+        warnings.warn(
+            f"{type(self).__name__!r} does not support dropping records",
+            UserWarning,
+            stacklevel=2,
+        )
 
     def _validate(self) -> dict[str, object]:
         members = self.members
@@ -731,7 +780,13 @@ class DataStoreDirectory(DataStoreABC):
         unique_id
             if provided, only drop the record with this identifier,
             otherwise drop all not-completed records
+
+        Raises
+        ------
+        OSError
+            if the store is read only
         """
+        self._refuse_readonly()
         # named by the rule that stored it, given the suffix
         # write_not_completed passes to _write
         target = self._record_name(unique_id, "json")[0] if unique_id else ""
@@ -739,48 +794,102 @@ class DataStoreDirectory(DataStoreABC):
         # same form. built once: write() drops a twin on every call
         wanted = _member_id(NOT_COMPLETED_TABLE, target) if target else ""
         nc_dir = self.source / NOT_COMPLETED_TABLE
-        md5_dir = self.source / MD5_TABLE
         # the removals and the reset are one region, so a scan cannot run
         # against a half-emptied directory. it does NOT stop a caller that
         # already holds the list from watching it shrink: the members are
         # removed from that list rather than it being rebound. nor is it
         # atomic -- an unlink can still raise and leave it torn
         with self._cache_lock:
-            # built only if a file under the shared name turns up, which
-            # takes a scan and is worth nothing in a store without one
-            completed_stems: set[str] | None = None
+            dropped: list[str] = []
             for m in list(self.not_completed):
                 # exact: an endswith test also matches a record whose name
                 # merely ends with this one, such as abc1.json for c1.json
                 if wanted and m.unique_id != wanted:
                     continue
 
-                file = nc_dir / Path(m.unique_id).name
-                file.unlink()
-                # a checksum is optional -- md5() returns None without one
-                # and _validate counts it under md5_missing -- so a record
-                # that has none is still droppable
-                md5_file = md5_dir / _checksum_name(m.unique_id, completed=False)
-                md5_file.unlink(missing_ok=True)
-                # a file under the name both kinds shared is this record's
-                # only when no completed record carries the stem. with one
-                # there it cannot be attributed, and leaving it would have
-                # it answer for that record once this one is gone
-                legacy = md5_dir / _legacy_checksum_name(m.unique_id)
-                if legacy.exists():
-                    if completed_stems is None:
-                        completed_stems = {
-                            _record_stem(c.unique_id) for c in self.completed
-                        }
-                    if _record_stem(m.unique_id) not in completed_stems:
-                        legacy.unlink()
+                self._unlink_with_checksum(
+                    nc_dir / Path(m.unique_id).name, completed=False
+                )
+                dropped.append(_record_stem(m.unique_id))
                 self.not_completed.remove(m)
 
+            self._unlink_unowned_legacy_checksums(dropped)
             if not target:
                 # reset _not_completed to force not_completed to rebuild it.
                 # limit makes it a view, so the rebuild may show records
                 # this pass was not asked about
                 self._not_completed: list[DataMemberABC] = []
+
+    def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
+        """remove every record with this name, completed or not, and their checksums
+
+        Parameters
+        ----------
+        unique_id
+            names records by their stem, so ``"abc"``, ``"abc.fasta"`` and
+            ``"not_completed/abc.json"`` each name both ``abc.fasta`` and
+            ``not_completed/abc.json``
+        missing_ok
+            if False, raise KeyError when no record has this name
+
+        Raises
+        ------
+        OSError
+            unless the store was opened with ``mode="w"``
+        ValueError
+            if unique_id names no record, or sits in a folder other than
+            ``not_completed``
+        KeyError
+            if no record has this name and missing_ok is False
+
+        Notes
+        -----
+        Not safe if another thread writes a record of the same
+        name.
+        """
+        self._check_droppable()
+        if Path(unique_id).parts[:-1] not in ((), (NOT_COMPLETED_TABLE,)):
+            msg = f"identifier {unique_id!r} does not name a record in this store"
+            raise ValueError(msg)
+        stem = self._stem(unique_id)
+        _check_identifier(unique_id, stem)
+
+        with self._cache_lock:
+            # read from the directories rather than the member properties,
+            # which limit truncates
+            if _has_wildcard(self.suffix):
+                # a wildcard suffix has no one name to look for, so every
+                # compression it admits is matched by stem
+                completed = [
+                    p
+                    for p in self.source.glob(f"{glob.escape(stem)}.*")
+                    if _is_record(p.name, self.suffix) and _record_stem(p.name) == stem
+                ]
+            else:
+                completed = _files_named(self.source, f"{stem}.{self.suffix}")
+            not_completed = _files_named(
+                self.source / NOT_COMPLETED_TABLE, f"{stem}.json"
+            )
+            removed = completed + not_completed
+            if not removed:
+                if missing_ok:
+                    return
+                msg = f"no record named {unique_id!r}"
+                raise KeyError(msg)
+
+            try:
+                for path in completed:
+                    self._unlink_with_checksum(path, completed=True)
+                for path in not_completed:
+                    self._unlink_with_checksum(path, completed=False)
+                # shared checksums were named for each file's own stem
+                self._unlink_unowned_legacy_checksums(
+                    _record_stem(p.name) for p in removed
+                )
+            finally:
+                # a delete that raises may follow one that succeeded
+                self._completed = []
+                self._not_completed = []
 
     @property
     def logs(self) -> list[DataMemberABC]:
@@ -855,10 +964,21 @@ class DataStoreDirectory(DataStoreABC):
         ``.fasta.gz``. The stem is the identifier with a trailing format
         or compression suffix taken off, recognised as written: in a
         ``.fasta`` store ``id_0.FASTA`` keeps its extension and becomes
-        ``id_0.FASTA.fasta``.
+        ``id_0.FASTA.fasta``. A store suffix the format table cannot split,
+        such as ``custom.data``, is taken off whole.
         """
-        name = f"{_record_stem(unique_id)}.{suffix}"
+        name = f"{self._stem(unique_id)}.{suffix}"
         return name, get_format_suffixes(name)[1]
+
+    def _stem(self, unique_id: str) -> str:
+        """the identifier with the store's suffix, or its own, taken off"""
+        tail = f".{self.suffix}"
+        name = Path(unique_id).name
+        # _record_stem takes off only the parts the format table knows, so
+        # it splits custom.data and leaves custom behind
+        if name.endswith(tail) and _record_stem(f"x{tail}") != "x":
+            return name.removesuffix(tail)
+        return _record_stem(unique_id)
 
     def _write(
         self,
@@ -875,7 +995,7 @@ class DataStoreDirectory(DataStoreABC):
         # and both are more fundamental than a complaint about the name,
         # so they answer first
         super().write(unique_id=member_id, data=data)
-        _check_identifier(given)
+        _check_identifier(given, self._stem(given))
         _check_compression(given, suffix)
         # unique_id names a completed record whatever subdir holds, so this
         # can only speak for completed ones
@@ -1019,6 +1139,46 @@ class DataStoreDirectory(DataStoreABC):
         legacy = self.source / MD5_TABLE / _legacy_checksum_name(unique_id)
         return legacy.read_text() if legacy.exists() else None
 
+    def _unlink_with_checksum(self, path: Path, *, completed: bool) -> None:
+        """delete a record file and the checksum named for its kind"""
+        path.unlink()
+        # a checksum is optional -- md5() returns None without one and
+        # _validate counts it under md5_missing -- so a record that has none
+        # is still deleted
+        checksum = _checksum_name(path.name, completed=completed)
+        (self.source / MD5_TABLE / checksum).unlink(missing_ok=True)
+
+    def _unlink_unowned_legacy_checksums(self, stems: Iterable[str]) -> None:
+        """delete the shared checksum of each stem no stored record carries
+
+        Called after the records are deleted. A file under the name both
+        kinds shared cannot be attributed while either kind still carries
+        the stem, and leaving it lets it answer for that record.
+        """
+        md5_dir = self.source / MD5_TABLE
+        legacies = [
+            path
+            for stem in set(stems)
+            if (path := md5_dir / f"{stem}.{LEGACY_CHECKSUM}").exists()
+        ]
+        # a scan, so only made for a store that still holds such a file
+        if not legacies:
+            return
+        kept = self._stems_on_disk("", self.suffix) | self._stems_on_disk(
+            NOT_COMPLETED_TABLE, "json"
+        )
+        for legacy in legacies:
+            if legacy.name.removesuffix(f".{LEGACY_CHECKSUM}") not in kept:
+                legacy.unlink()
+
+    def _stems_on_disk(self, subdir: str, suffix: str) -> set[str]:
+        """stems of every record stored in subdir, whatever limit hides"""
+        return {
+            _record_stem(p.name)
+            for p in (self.source / subdir).glob("*")
+            if _is_record(p.name, suffix)
+        }
+
     def _count_legacy_checksums(self) -> int:
         md5_dir = self.source / MD5_TABLE
         return sum(_is_record(p.name, LEGACY_CHECKSUM) for p in md5_dir.glob("*"))
@@ -1053,16 +1213,8 @@ class DataStoreDirectory(DataStoreABC):
         # which limit truncates and which answer from a cache another
         # writer cannot have updated. attributing a file to a record that
         # is merely out of view is the guess this exists to avoid
-        completed = {
-            _record_stem(p.name)
-            for p in self.source.glob("*")
-            if _is_record(p.name, self.suffix)
-        }
-        not_completed = {
-            _record_stem(p.name)
-            for p in (self.source / NOT_COMPLETED_TABLE).glob("*")
-            if _is_record(p.name, "json")
-        }
+        completed = self._stems_on_disk("", self.suffix)
+        not_completed = self._stems_on_disk(NOT_COMPLETED_TABLE, "json")
 
         migrated = 0
         ambiguous: list[str] = []
@@ -1283,6 +1435,11 @@ class ReadOnlyDataStoreZipped(DataStoreABC):
         return len(list(self._iter_matches(MD5_TABLE, LEGACY_CHECKSUM)))
 
     def drop_not_completed(self, *, unique_id: str | None = None) -> None:
+        """not supported on read-only zip data stores"""
+        msg = "zip data stores are read only"
+        raise TypeError(msg)
+
+    def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
         """not supported on read-only zip data stores"""
         msg = "zip data stores are read only"
         raise TypeError(msg)
