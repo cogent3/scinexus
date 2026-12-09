@@ -640,6 +640,50 @@ def test_a_compound_suffix_is_appended_once(tmp_dir, unique_id):
     assert stored == ["id_0.fasta.gz"]
 
 
+@pytest.mark.parametrize("unique_id", ["abc", "abc.custom.data", "abc.data"])
+def test_a_suffix_the_format_table_cannot_split_is_appended_once(tmp_dir, unique_id):
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+
+    dstore.write(unique_id=unique_id, data="x\n")
+
+    stored = [p.name for p in dstore.source.glob("*") if p.is_file()]
+    assert stored == ["abc.custom.data"]
+
+
+def test_a_not_completed_record_drops_a_suffix_the_table_cannot_split(tmp_dir):
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+
+    dstore.write_not_completed(unique_id="abc.custom.data", data=_failed_json("abc"))
+
+    nc_dir = dstore.source / NOT_COMPLETED_TABLE
+    assert [p.name for p in nc_dir.glob("*")] == ["abc.json"]
+
+
+def test_write_supersedes_the_twin_under_a_suffix_the_table_cannot_split(tmp_dir):
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+
+    dstore.write(unique_id="abc.custom.data", data="x\n")
+
+    assert list((dstore.source / NOT_COMPLETED_TABLE).glob("*")) == []
+
+
+def test_a_blank_stem_is_refused_under_a_suffix_the_table_cannot_split(tmp_dir):
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+
+    with pytest.raises(ValueError, match="names no record"):
+        dstore.write(unique_id=" .custom.data", data="x\n")
+
+
+def test_a_suffix_the_table_splits_keeps_its_naming(tmp_dir):
+    dstore = DataStoreDirectory(tmp_dir / "gz", suffix="gz", mode=OVERWRITE)
+
+    dstore.write(unique_id="abc.fasta.gz", data="x\n")
+
+    stored = [p.name for p in dstore.source.glob("*") if p.is_file()]
+    assert stored == ["abc.gz"]
+
+
 def test_a_compound_suffix_store_writes_compressed(tmp_dir):
     """the suffix the store names picks the engine the record is written with"""
     # _write chooses the mode from the name, and open_ the handler, so the
