@@ -590,8 +590,11 @@ class DataStoreSqlite(DataStoreABC):
         md5 = get_text_hexdigest(data)
 
         if unique_id in self and self.mode is not APPEND:
-            cmnd = f"UPDATE {table_name} SET data= ?, log_id=?, md5=? WHERE record_id=?"
-            self._execute(cmnd, (data, self._log_id, md5, unique_id))
+            cmnd = (
+                f"UPDATE {table_name} SET data=?, log_id=?, md5=?, is_completed=? "
+                "WHERE record_id=?"
+            )
+            self._execute(cmnd, (data, self._log_id, md5, is_completed, unique_id))
         else:
             cmnd = f"INSERT INTO {table_name} (record_id,data,log_id,md5,is_completed) VALUES (?,?,?,?,?)"
             self._execute(cmnd, (unique_id, data, self._log_id, md5, is_completed))
@@ -871,7 +874,10 @@ class DataStoreSqlite(DataStoreABC):
         if member is None:
             msg = "write to results table failed to produce a member"
             raise RuntimeError(msg)
-        self._not_completed.append(member)
+        with self._cache_lock:
+            if member in self._completed:
+                self._completed.remove(member)
+            self._append_once(self._not_completed, member)
         return member
 
     def md5(self, unique_id: str) -> str | None:
