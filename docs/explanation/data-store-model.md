@@ -47,3 +47,9 @@ demo_dstore
     `migrate_checksums()` needs `mode="w"`, because it rewrites files already in the store. A file is reported rather than renamed in three cases: `ambiguous` when both kinds of record carry its name, since it holds whichever of them wrote last and that was never recorded; `orphaned` when no record carries it; and `superseded` when that record already has a checksum under the current name, which was written for it by this version and so is the one to trust.
 
 The `DataStoreSqlite` stores the same information, just in SQL tables.
+
+### Removing a record
+
+`drop()` removes a record together with its checksum, so the store still validates afterwards. In a `DataStoreDirectory` a record is named by its stem, the identifier without its suffixes. In a store opened with `suffix="fasta"`, `drop(unique_id="id_0")` therefore removes `id_0.fasta` and `not_completed/id_0.json` along with `md5/id_0.cmplt` and `md5/id_0.ncmplt`. A `DataStoreSqlite` keeps each identifier as it was written, with the record and its checksum in one row, so it removes that row and nothing else. Logs are never dropped, since they describe runs rather than results.
+
+Removing a record changes what is already in the store, so `drop()` needs `mode="w"`, the same as `migrate_checksums()`. A data store class written elsewhere that does not provide `drop()` warns and leaves its records alone.
