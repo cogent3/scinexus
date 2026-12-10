@@ -88,6 +88,11 @@ The creation of a writeable data store is specified with `mode="w"`, or (to appe
 
 In a directory store, the `suffix` you open with names every *completed* record it writes. The identifier you pass to `write()` supplies the stem only, so `"brca1"`, `"brca1.fa"` and `"brca1.genbank"` all become `brca1.fasta` in a store opened with `suffix="fasta"`. A suffix of your own works the same way. In a store opened with `suffix="custom.data"`, `"brca1"` and `"brca1.custom.data"` both become `brca1.custom.data`. Not-completed records, logs and checksums are kept in their own subdirectories under their own extensions, and the store's suffix does not apply to them.
 
+!!! warning "Wildcards in a suffix only work for reading"
+    A suffix such as `fasta*` matches `brca1.fasta`, `brca1.fasta.gz` and `brca1.fasta.bz2`. If you open a store with `mode="w"` or `mode="a"` and the suffix has `*`, `?` or `[` in it, you get a `ValueError`. A `*` at the start, as in `*.fasta`, is ignored, so that suffix is fine.
+
+    In a store opened with `suffix="fasta*"`, `"brca1" in dstore` is `True` if `brca1.fasta` or a compressed copy such as `brca1.fasta.gz` is there.
+
 !!! warning "A compression suffix is refused, not replaced"
     Compression is the one part of the name that says how to read the record back, so a directory store will not quietly swap it. If the identifier names a compression the store does not write, `write()` raises `ValueError` rather than storing the record under a different name.
 
