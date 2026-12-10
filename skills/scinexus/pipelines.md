@@ -61,10 +61,7 @@ The surprise there: a result that does not carry its own origin comes back wrapp
 
 `apply_to` skips any input whose identifier is already in the output store, so an interrupted run resumes by pointing the same pipeline at the same store in `mode="a"`.
 
-What counts as "already there" differs by backend, and it decides whether a failure is retried:
-
-- a directory store names a failure `not_completed/alpha.json`, which does not match the input identifier `alpha`, so the input is retried. If it fails again the writer must drop the stale record before writing the new one, or the append-only check raises `OSError`
-- a SQLite store names it `alpha`, which does match, so the input is not retried at all. After fixing whatever caused a failure, `store.drop_not_completed(unique_id="alpha")` or the rerun does nothing
+An input that failed is already there too, so a rerun does not retry it, in a directory store or a SQLite one. A store in `mode="a"` never changes or removes a record, so to retry failures, open the store with `mode="w"`, call `store.drop_not_completed()` (or `store.drop_not_completed(unique_id="alpha")` for one), close it, then rerun against the store in `mode="a"`.
 
 ## Parallel
 

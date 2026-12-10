@@ -91,7 +91,8 @@ def open_data_store(
     suffix
         suffix of filenames
     limit
-        the number of matches to return
+        the number of matches to return. The built-in stores accept it only
+        in read-only mode, and raise ValueError in any other
     mode
         opening mode, either r, w, a as per file opening modes
     """

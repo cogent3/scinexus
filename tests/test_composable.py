@@ -2324,6 +2324,61 @@ def test_apply_to_files_raised_failure_under_input_id(tmp_path):
     assert [m.unique_id for m in result.not_completed] == ["not_completed/item_0.json"]
 
 
+@pytest.mark.parametrize("klass", [DataStoreDirectory, DataStoreSqlite])
+def test_apply_to_rerun_skips_failed_inputs(tmp_path, klass):
+    """an input that failed is not run again by a later apply_to"""
+    src = tmp_path / "src"
+    src.mkdir()
+    for name in ("brca1", "brca2", "failer"):
+        (src / f"{name}.txt").write_text(name)
+    dstore = DataStoreDirectory(src, suffix="txt")
+    kwargs = {"suffix": "txt"} if klass is DataStoreDirectory else {}
+    read = []
+
+    @define_app(app_type=LOADER)
+    class reader:
+        def main(self, val: DataMember) -> str:
+            read.append(Path(val.unique_id).stem)
+            return val.read()
+
+    @define_app
+    class fail_one:
+        def main(self, text: str) -> str:
+            if text == "failer":
+                return NotCompleted("FAIL", self, "no good")
+            return text
+
+    @define_app(app_type=WRITER, skip_not_completed=False)
+    class writer:
+        def __init__(self, data_store):
+            self.data_store = data_store
+
+        def main(self, data: str, identifier: str = "") -> DataMember | None:
+            if isinstance(data, NotCompleted):
+                return self.data_store.write_not_completed(
+                    unique_id=identifier, data=data.to_json()
+                )
+            return self.data_store.write(unique_id=identifier, data=data)
+
+    out = tmp_path / "out"
+    first = klass(out, mode=Mode.w, **kwargs)
+    (reader() + fail_one() + writer(data_store=first)).apply_to(
+        dstore, logger=False, show_progress=False
+    )
+    assert len(first.not_completed) == 1
+    # a missing completed record shows the rerun still processes inputs
+    first.drop(unique_id="brca1")
+    first.close()
+
+    read.clear()
+    second = klass(out, mode=Mode.a, **kwargs)
+    (reader() + fail_one() + writer(data_store=second)).apply_to(
+        dstore, logger=False, show_progress=False
+    )
+    assert read == ["brca1"]
+    second.close()
+
+
 def test_direct_call_failure_attributed_to_input(tmp_path):
     """a failure names the input even with no source_proxy in the path"""
     src = tmp_path / "src"

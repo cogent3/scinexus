@@ -363,8 +363,12 @@ class DataStoreABC(LockMixin, ABC):
         if not isinstance(identifier, str):
             return False
 
-        wanted = Path(identifier).parts
-        return any(Path(m.unique_id).parts == wanted for m in self)
+        return self._holds(identifier)
+
+    def _holds(self, *member_ids: str) -> bool:
+        """whether any of member_ids is exactly the id of a member"""
+        wanted = {Path(member_id).parts for member_id in member_ids}
+        return any(Path(m.unique_id).parts in wanted for m in self)
 
     @abstractmethod
     def read(self, unique_id: str) -> str | bytes: ...
@@ -411,10 +415,19 @@ class DataStoreABC(LockMixin, ABC):
             msg = 'dropping a record removes it from the store, which needs mode="w"'
             raise OSError(msg)
 
-    def _check_writable(self, unique_id: str) -> None:
+    def _check_writable(self, *member_ids: str) -> None:
         self._refuse_readonly()
-        if unique_id in self and self.mode is APPEND:
+        if self.mode is APPEND and self._holds(*member_ids):
             msg = "cannot overwrite existing record in append mode"
+            raise OSError(msg)
+
+    def _check_log_writable(self, name: str) -> None:
+        self._refuse_readonly()
+        if self.mode is not APPEND:
+            return
+        member_id = Path(_member_id(LOG_TABLE, name)).parts
+        if any(Path(m.unique_id).parts == member_id for m in self.logs):
+            msg = "cannot overwrite existing log in append mode"
             raise OSError(msg)
 
     @abstractmethod
@@ -427,7 +440,7 @@ class DataStoreABC(LockMixin, ABC):
 
     @abstractmethod
     def write_log(self, *, unique_id: str, data: str | bytes) -> None:
-        self._check_writable(unique_id)
+        self._check_log_writable(unique_id)
 
     @property
     def members(self) -> list[DataMemberABC]:
@@ -454,10 +467,20 @@ class DataStoreABC(LockMixin, ABC):
     def not_completed(self) -> list[DataMemberABC]: ...
 
     def _summary_logs(self) -> list[dict]:
-        """returns a list of dicts summarising log files"""
+        """returns a list of dicts summarising log files
+
+        The time is the first line up to its first tab. Any other field the
+        log does not hold, as in one not written by scitrack, is an empty
+        string.
+        """
         rows = []
         for record in self.logs:
-            lines = str(record.read()).splitlines()
+            data = record.read()
+            if isinstance(data, bytes):
+                text = data.decode("utf-8", errors="replace")
+            else:
+                text = str(data)
+            lines = text.splitlines() or [""]
             first = lines.pop(0).split("\t")
             row = {"time": first[0], "name": record.unique_id}
             key: str | None = None
@@ -465,18 +488,17 @@ class DataStoreABC(LockMixin, ABC):
             for line in lines:
                 parts = line.split("\t")[-1].split(" : ", maxsplit=1)
                 if len(parts) == 1:
-                    if key is None:
-                        msg = "malformed log data: continuation line before any key"
-                        raise ValueError(msg)
-                    mapped[key] += parts[0]
+                    # text before any key has no field to belong to
+                    if key is not None:
+                        mapped[key] += parts[0]
                     continue
 
                 key = parts[0]
                 mapped[key] = parts[1]
 
-            row["python_version"] = mapped["python"]
-            row["who"] = mapped["user"]
-            row["command"] = mapped["command_string"]
+            row["python_version"] = mapped.get("python", "")
+            row["who"] = mapped.get("user", "")
+            row["command"] = mapped.get("command_string", "")
             row["composable"] = mapped.get("composable function", "")
             rows.append(row)
         return rows
@@ -722,6 +744,15 @@ class DataStoreDirectory(DataStoreABC):
         source = Path(source)
         self._source = source.expanduser()
         self.suffix = _tidy_and_check_suffix(suffix)
+        if self._mode is not READONLY and _has_wildcard(self.suffix):
+            msg = (
+                f"suffix {self.suffix!r} has a wildcard, which only a "
+                "read-only store accepts"
+            )
+            raise ValueError(msg)
+        if self._mode is not READONLY and limit is not None:
+            msg = "Using limit argument is only valid for readonly datastores"
+            raise ValueError(msg)
         self._verbose = verbose
         self._source_check_create(self._mode)
         self._limit = limit
@@ -729,11 +760,31 @@ class DataStoreDirectory(DataStoreABC):
     def __contains__(self, item: object) -> bool:
         if not isinstance(item, str):
             return False
-        # an item naming a subdirectory is a member id, exact as given. the
-        # completion below is for bare caller input such as "brca1"
-        if not Path(item).parent.name and not _special_suffixes.search(item):
-            item = f"{item}.{self.suffix}" if self.suffix not in item else item
-        return super().__contains__(item)
+        # an item naming a subdirectory is a member id, exact as given
+        if Path(item).parent.name:
+            return self._holds(item)
+        # a bare input name such as "brca1" is in the store whether its
+        # record completed or failed
+        failed = _member_id(NOT_COMPLETED_TABLE, self._record_name(item, "json")[0])
+        if _special_suffixes.search(item):
+            completed = self._record_name(item, self.suffix)[0]
+            return self._holds(item, completed, failed)
+        if _has_wildcard(self.suffix):
+            name = Path(item).name
+            pattern = f"{glob.escape(name)}.{self.suffix}"
+            # the pattern alone lets "dup" match dup.fasta.fasta, whose stem
+            # is dup.fasta, so the stem must agree as well
+            stem = _record_stem(name)
+            return self._holds(failed) or any(
+                m.unique_id == name
+                or (
+                    fnmatchcase(m.unique_id, pattern)
+                    and _record_stem(m.unique_id) == stem
+                )
+                for m in self.completed
+            )
+        completed = f"{item}.{self.suffix}" if self.suffix not in item else item
+        return self._holds(completed, failed)
 
     def _source_check_create(self, mode: Mode) -> None:
         if not is_master_process():
@@ -784,9 +835,13 @@ class DataStoreDirectory(DataStoreABC):
         Raises
         ------
         OSError
-            if the store is read only
+            if the store is read only, or not opened with mode="w"
         """
         self._refuse_readonly()
+        self._check_droppable()
+        self._drop_not_completed(unique_id)
+
+    def _drop_not_completed(self, unique_id: str | None) -> None:
         # named by the rule that stored it, given the suffix
         # write_not_completed passes to _write
         target = self._record_name(unique_id, "json")[0] if unique_id else ""
@@ -815,10 +870,21 @@ class DataStoreDirectory(DataStoreABC):
 
             self._unlink_unowned_legacy_checksums(dropped)
             if not target:
-                # reset _not_completed to force not_completed to rebuild it.
-                # limit makes it a view, so the rebuild may show records
-                # this pass was not asked about
+                # reset _not_completed to force not_completed to rebuild it
                 self._not_completed: list[DataMemberABC] = []
+
+    def _drop_completed(self, unique_id: str) -> None:
+        wanted = self._record_name(unique_id, self.suffix)[0]
+        # looked for on disk, since the member list is a cache another
+        # writer cannot have updated
+        path = self.source / wanted
+        with self._cache_lock:
+            if not path.exists():
+                return
+            self._unlink_with_checksum(path, completed=True)
+            self._unlink_unowned_legacy_checksums([_record_stem(wanted)])
+            for m in [m for m in self._completed if m.unique_id == wanted]:
+                self._completed.remove(m)
 
     def drop(self, *, unique_id: str, missing_ok: bool = False) -> None:
         """remove every record with this name, completed or not, and their checksums
@@ -856,17 +922,8 @@ class DataStoreDirectory(DataStoreABC):
 
         with self._cache_lock:
             # read from the directories rather than the member properties,
-            # which limit truncates
-            if _has_wildcard(self.suffix):
-                # a wildcard suffix has no one name to look for, so every
-                # compression it admits is matched by stem
-                completed = [
-                    p
-                    for p in self.source.glob(f"{glob.escape(stem)}.*")
-                    if _is_record(p.name, self.suffix) and _record_stem(p.name) == stem
-                ]
-            else:
-                completed = _files_named(self.source, f"{stem}.{self.suffix}")
+            # which answer from a cache another writer cannot have updated
+            completed = _files_named(self.source, f"{stem}.{self.suffix}")
             not_completed = _files_named(
                 self.source / NOT_COMPLETED_TABLE, f"{stem}.json"
             )
@@ -991,15 +1048,22 @@ class DataStoreDirectory(DataStoreABC):
         given = unique_id
         unique_id = self._record_name(unique_id, suffix)[0]
         member_id = _member_id(subdir, unique_id)
-        # super().write refuses a read only store and an APPEND overwrite,
-        # and both are more fundamental than a complaint about the name,
-        # so they answer first
-        super().write(unique_id=member_id, data=data)
+        # a read only store and an APPEND overwrite are more fundamental
+        # than a complaint about the name, so they answer first. APPEND
+        # treats an input's completed and failed records as one, so either
+        # refuses a write of the other. a log is not a record of an input
+        if subdir == LOG_TABLE:
+            self._check_log_writable(unique_id)
+        else:
+            self._check_writable(
+                self._record_name(given, self.suffix)[0],
+                _member_id(NOT_COMPLETED_TABLE, self._record_name(given, "json")[0]),
+            )
         _check_identifier(given, self._stem(given))
         _check_compression(given, suffix)
         # unique_id names a completed record whatever subdir holds, so this
         # can only speak for completed ones
-        if not subdir and suffix != "log" and unique_id in self:
+        if not subdir and suffix != "log" and self._holds(unique_id):
             return None
         # the newline is named for every suffix, not just the plain one.
         # the default of None is universal newlines, which on a write turns
@@ -1061,13 +1125,15 @@ class DataStoreDirectory(DataStoreABC):
         # one region: the record leaves not_completed and enters completed
         # together, so no reader finds it in neither
         with self._cache_lock:
-            self.drop_not_completed(unique_id=unique_id)
+            self._drop_not_completed(unique_id)
             if member is not None:
                 self._append_once(self._completed, member)
         return member  # type: ignore[return-value]
 
     def write_not_completed(self, *, unique_id: str, data: str) -> DataMember:  # type: ignore[override]
         """writes a not completed record as json
+
+        Replaces any completed record of this identifier.
 
         Parameters
         ----------
@@ -1093,9 +1159,12 @@ class DataStoreDirectory(DataStoreABC):
             suffix="json",
             data=data,
         )
-        # never None for this subdir, but _write is typed to allow it
-        if member is not None:
-            with self._cache_lock:
+        # one region: the record leaves completed and enters not_completed
+        # together, so no reader finds it in neither
+        with self._cache_lock:
+            self._drop_completed(unique_id)
+            # never None for this subdir, but _write is typed to allow it
+            if member is not None:
                 self._append_once(self._not_completed, member)
         return member  # type: ignore[return-value]
 
@@ -1114,6 +1183,9 @@ class DataStoreDirectory(DataStoreABC):
         ValueError
             if unique_id does not name a record, or names a compression.
             Logs are written as plain .log whatever the store's suffix is
+        OSError
+            if the store is read only, or is in append mode and already
+            holds a log of that name
         """
         (self.source / LOG_TABLE).mkdir(parents=True, exist_ok=True)
         _ = self._write(subdir=LOG_TABLE, unique_id=unique_id, suffix="log", data=data)
@@ -1172,7 +1244,7 @@ class DataStoreDirectory(DataStoreABC):
                 legacy.unlink()
 
     def _stems_on_disk(self, subdir: str, suffix: str) -> set[str]:
-        """stems of every record stored in subdir, whatever limit hides"""
+        """stems of every record stored in subdir, read from disk"""
         return {
             _record_stem(p.name)
             for p in (self.source / subdir).glob("*")
@@ -1210,9 +1282,9 @@ class DataStoreDirectory(DataStoreABC):
 
         md5_dir = self.source / MD5_TABLE
         # read from the directories rather than the member properties,
-        # which limit truncates and which answer from a cache another
-        # writer cannot have updated. attributing a file to a record that
-        # is merely out of view is the guess this exists to avoid
+        # which answer from a cache another writer cannot have updated.
+        # attributing a file to a record that is merely out of view is the
+        # guess this exists to avoid
         completed = self._stems_on_disk("", self.suffix)
         not_completed = self._stems_on_disk(NOT_COMPLETED_TABLE, "json")
 

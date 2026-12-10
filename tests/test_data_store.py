@@ -35,6 +35,7 @@ from scinexus.data_store import (
     READONLY,
     DataStoreDirectory,
     ReadOnlyDataStoreZipped,
+    _checksum_name,
     _is_record,
     _member_id,
     get_data_source,
@@ -47,6 +48,7 @@ from scinexus.data_store import (
     set_summary_display,
     summary_not_completeds,
 )
+from scinexus.sqlite_data_store import DataStoreSqlite
 
 # over-ride cogent3 setting
 set_summary_display(None)
@@ -419,18 +421,122 @@ def test_append_mode_refuses_to_rewrite_a_respelled_not_completed(w_dstore):
         w_dstore.write_not_completed(unique_id="nc1.json", data="{}")
 
 
-def test_write_not_completed_beside_a_colliding_completed_record(write_dir):
-    """a completed record of the same name does not suppress the write"""
-    # a store whose own suffix is json is where the completed id nc1.json
-    # and the not-completed one collide once the bare nc1 is completed
+@pytest.mark.parametrize("name", ["run.log", "run"])
+def test_append_mode_refuses_to_overwrite_a_log(w_dstore, name):
+    w_dstore.write_log(unique_id="run.log", data="first")
+    w_dstore._mode = APPEND
+
+    with pytest.raises(OSError, match="append mode"):
+        w_dstore.write_log(unique_id=name, data="second")
+
+    log_path = w_dstore.source / data_store.LOG_TABLE / "run.log"
+    assert log_path.read_text() == "first"
+
+
+def test_append_mode_writes_a_new_log(w_dstore):
+    w_dstore.write_log(unique_id="run.log", data="first")
+    w_dstore._mode = APPEND
+
+    w_dstore.write_log(unique_id="drop.log", data="drop text")
+
+    assert len(w_dstore.logs) == 2
+
+
+@pytest.mark.parametrize("suffix", ["json", "log", "fasta"])
+@pytest.mark.parametrize("unique_id", ["nc1.json", "nc1.log"])
+def test_a_failed_input_named_like_a_json_or_log_file_is_in_the_store(
+    write_dir, suffix, unique_id
+):
+    dstore = DataStoreDirectory(write_dir, suffix=suffix, mode=OVERWRITE)
+    data = NotCompleted(
+        NotCompletedType.ERROR, "location", "message", source=unique_id
+    ).to_json()
+    dstore.write_not_completed(unique_id=unique_id, data=data)
+
+    assert unique_id in dstore
+
+
+@pytest.mark.parametrize("suffix", ["json", "log", "fasta"])
+@pytest.mark.parametrize("unique_id", ["nc1.json", "nc1.log"])
+def test_a_completed_input_named_like_a_json_or_log_file_is_in_the_store(
+    write_dir, suffix, unique_id
+):
+    dstore = DataStoreDirectory(write_dir, suffix=suffix, mode=OVERWRITE)
+    dstore.write(unique_id=unique_id, data="some data")
+
+    assert unique_id in dstore
+
+
+def test_append_mode_refuses_a_failure_beside_a_json_completed_record(write_dir):
+    """a json store's completed nc1.json and failed nc1 are the same input"""
     dstore = DataStoreDirectory(write_dir, suffix="json", mode=OVERWRITE)
     dstore.write(unique_id="nc1.json", data='{"completed": true}')
     dstore._mode = APPEND
 
-    member = dstore.write_not_completed(unique_id="nc1", data='{"failed": true}')
+    with pytest.raises(OSError, match="append mode"):
+        dstore.write_not_completed(unique_id="nc1", data='{"failed": true}')
 
-    assert member is not None
-    assert (write_dir / NOT_COMPLETED_TABLE / "nc1.json").exists()
+    assert not (write_dir / NOT_COMPLETED_TABLE / "nc1.json").exists()
+
+
+def _append_store(kind, path, mode):
+    if kind == "sqlite":
+        return DataStoreSqlite(path / "out.sqlitedb", mode=mode)
+    return DataStoreDirectory(path / "out", suffix=kind, mode=mode)
+
+
+def _write_kind(dstore, kind):
+    if kind == "completed":
+        dstore.write(unique_id="rec", data=">s\nACGT\n")
+    else:
+        dstore.write_not_completed(unique_id="rec", data=_failed_json("rec"))
+
+
+@pytest.mark.parametrize("store", ["fasta", "custom.data", "sqlite"])
+@pytest.mark.parametrize("first", ["completed", "not_completed"])
+@pytest.mark.parametrize("second", ["completed", "not_completed"])
+def test_append_mode_refuses_any_write_over_an_input_already_stored(
+    tmp_path,
+    store,
+    first,
+    second,
+):
+    """in append mode, neither kind of record replaces or joins the other"""
+    dstore = _append_store(store, tmp_path, OVERWRITE)
+    _write_kind(dstore, first)
+    dstore.close()
+
+    dstore = _append_store(store, tmp_path, APPEND)
+    before = (
+        [m.unique_id for m in dstore.completed],
+        [m.unique_id for m in dstore.not_completed],
+    )
+    with pytest.raises(OSError, match="append mode"):
+        _write_kind(dstore, second)
+
+    after = (
+        [m.unique_id for m in dstore.completed],
+        [m.unique_id for m in dstore.not_completed],
+    )
+    dstore.close()
+    assert after == before
+
+
+@pytest.mark.parametrize("store", ["fasta", "custom.data", "sqlite"])
+@pytest.mark.parametrize("unique_id", [None, "rec"])
+def test_append_mode_refuses_to_drop_not_completed(tmp_path, store, unique_id):
+    """dropping a failure removes a record, which append mode never does"""
+    dstore = _append_store(store, tmp_path, OVERWRITE)
+    _write_kind(dstore, "not_completed")
+    dstore.close()
+
+    dstore = _append_store(store, tmp_path, APPEND)
+    with pytest.raises(OSError, match='mode="w"'):
+        dstore.drop_not_completed(unique_id=unique_id)
+
+    remaining = len(dstore.not_completed)
+    dstore.close()
+    assert remaining == 1
 
 
 def test_append_mode_refuses_a_rename_onto_an_existing_record(w_dstore):
@@ -500,34 +606,6 @@ def test_drop_not_completed_without_md5_file(mixed_md5_dstore):
     assert list((source / MD5_TABLE).glob("*")) == []
 
 
-def test_drop_not_completed_keeps_what_limit_hides(nc_dstore):
-    """a full drop empties the limited view and keeps the rest"""
-    nc_dstore._limit = 1
-    nc_dstore._not_completed = []
-    nc_dir = nc_dstore.source / NOT_COMPLETED_TABLE
-    assert len(nc_dstore.not_completed) == 1
-    assert len(list(nc_dir.glob("*.json"))) == 3
-
-    nc_dstore.drop_not_completed()
-
-    # records remain, so the directory is still in use
-    assert nc_dir.exists()
-    assert len(list(nc_dir.glob("*.json"))) == 2
-
-
-def test_drop_not_completed_by_id_keeps_what_limit_hides(nc_dstore):
-    """a record the limited view omits is not dropped by identifier"""
-    nc_dstore._limit = 1
-    nc_dstore._not_completed = []
-    nc_dir = nc_dstore.source / NOT_COMPLETED_TABLE
-    shown = {Path(m.unique_id).name for m in nc_dstore.not_completed}
-    hidden = next(p for p in nc_dir.glob("*.json") if p.name not in shown)
-
-    nc_dstore.drop_not_completed(unique_id=hidden.stem)
-
-    assert hidden.exists()
-
-
 @pytest.mark.parametrize(
     "unique_id",
     ["nc1", "nc1.fasta", "nc1.json", "nc1.txt", "a.b.fasta"],
@@ -576,15 +654,13 @@ def test_write_keeps_the_checksum_of_the_record_it_wrote(w_dstore):
 def test_the_two_kinds_of_record_keep_separate_checksums(w_dstore):
     """a completed and a not-completed record of one name each keep their own"""
     data = ">s\nACGT\n"
-    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source="id_0")
-    nc_data = record.to_json()
     w_dstore.write(unique_id="id_0.fasta", data=data)
 
-    w_dstore.write_not_completed(unique_id="id_0", data=nc_data)
+    dstore = _put_failure_on_disk(w_dstore, "id_0")
 
-    assert w_dstore.md5("id_0.fasta") == get_text_hexdigest(data)
+    assert dstore.md5("id_0.fasta") == get_text_hexdigest(data)
     nc_id = str(Path(NOT_COMPLETED_TABLE) / "id_0.json")
-    assert w_dstore.md5(nc_id) == get_text_hexdigest(nc_data)
+    assert dstore.md5(nc_id) == get_text_hexdigest(_failed_json("id_0"))
 
 
 @pytest.mark.parametrize("unique_id", ["id_0", "id_0.fasta.gz"])
@@ -970,17 +1046,44 @@ def test_zipped_member_ids_are_spelled_the_same_on_every_platform(
     assert [m.unique_id for m in zipped_full.logs] == ["logs/scitrack.log"]
 
 
-def test_contains_keeps_the_kinds_and_the_case_apart(w_dstore):
-    """`in` names one exact record, not every record sharing its stem"""
+def test_contains_keeps_the_case_apart(w_dstore):
+    """`in` matches a record's name exactly, case included"""
     # PureWindowsPath equality is case insensitive, so comparing Path
     # objects would make these one record on Windows and two on POSIX
     record = NotCompleted(NotCompletedType.ERROR, "location", "message", source="nc1")
     w_dstore.write_not_completed(unique_id="nc1", data=record.to_json())
 
-    assert "nc1" not in w_dstore
-    assert "nc1.fasta" not in w_dstore
+    assert "NC1" not in w_dstore
     assert str(Path(NOT_COMPLETED_TABLE) / "NC1.json") not in w_dstore
     assert str(Path(NOT_COMPLETED_TABLE) / "nc1.json") in w_dstore
+
+
+@pytest.mark.parametrize("identifier", ["nc1", "nc1.fasta"])
+def test_contains_finds_a_not_completed_record_by_input_name(w_dstore, identifier):
+    """an input that failed is in the store, as one that completed is"""
+    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source="nc1")
+    w_dstore.write_not_completed(unique_id="nc1", data=record.to_json())
+
+    assert identifier in w_dstore
+
+
+def test_contains_takes_a_member_id_with_a_subdir_exactly(w_dstore):
+    """a member id naming its subdirectory is not completed to another name"""
+    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source="nc1")
+    w_dstore.write_not_completed(unique_id="nc1", data=record.to_json())
+
+    assert f"{NOT_COMPLETED_TABLE}/nc1" not in w_dstore
+
+
+def test_contains_finds_a_not_completed_record_under_an_unsplittable_suffix(
+    tmp_dir,
+):
+    """the not-completed name is derived as the store derives it on writing"""
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+
+    assert "abc" in dstore
+    assert "abc.custom.data" in dstore
 
 
 @pytest.mark.parametrize("identifier", [None, 1, Path("nc1.json"), object()])
@@ -1045,6 +1148,75 @@ def test_a_suffix_may_carry_a_trailing_wildcard(tmp_dir):
         "id_1.fasta.gz",
         "id_2.fasta.bz2",
     ]
+
+
+@pytest.mark.parametrize(
+    ("suffix", "mode"),
+    list(product(["fasta*", "fast?", "fast[a]"], [OVERWRITE, APPEND])),
+)
+def test_a_writable_store_refuses_a_wildcard_suffix(tmp_dir, suffix, mode):
+    source = tmp_dir / "wild"
+    with pytest.raises(ValueError, match="wildcard"):
+        DataStoreDirectory(source, suffix=suffix, mode=mode)
+    assert not source.exists()
+
+
+@pytest.mark.parametrize("mode", [OVERWRITE, APPEND, "w", "a"])
+def test_a_writable_store_refuses_a_limit(tmp_dir, mode):
+    source = tmp_dir / "limited"
+    with pytest.raises(ValueError, match="readonly"):
+        DataStoreDirectory(source, suffix="fasta", mode=mode, limit=1)
+    assert not source.exists()
+
+
+def test_a_writable_store_strips_a_leading_wildcard(tmp_dir):
+    dstore = DataStoreDirectory(tmp_dir / "lead", suffix="*.fasta", mode=OVERWRITE)
+    assert dstore.suffix == "fasta"
+
+
+@pytest.fixture
+def wild_dstore(tmp_dir):
+    source = tmp_dir / "wild"
+    source.mkdir(parents=True)
+    (source / "brca1.fasta").write_text(">s\nACGT\n")
+    (source / "tp53.fasta.gz").write_bytes(b"")
+    (source / "dup.fasta.fasta").write_text(">s\nACGT\n")
+    (source / NOT_COMPLETED_TABLE).mkdir()
+    (source / NOT_COMPLETED_TABLE / "gone.json").write_text("{}")
+    return DataStoreDirectory(source, suffix="fasta*", mode=READONLY)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "brca1",
+        "brca1.fasta",
+        "./brca1",
+        "tp53",
+        "tp53.fasta.gz",
+        "dup.fasta.fasta",
+        "gone",
+    ],
+)
+def test_contains_matches_a_wildcard_suffix(wild_dstore, item):
+    assert item in wild_dstore
+
+
+@pytest.mark.parametrize(
+    "item", ["nope", "[b]rca1", "brca*", "brca1.fasta*", "dup", "dup.fasta"]
+)
+def test_contains_under_a_wildcard_suffix_takes_the_item_literally(wild_dstore, item):
+    assert item not in wild_dstore
+
+
+@pytest.mark.parametrize("suffix", ["fast?", "fast[a]"])
+def test_contains_under_other_wildcards(tmp_dir, suffix):
+    source = tmp_dir / "wild"
+    source.mkdir(parents=True)
+    (source / "brca1.fasta").write_text(">s\nACGT\n")
+    dstore = DataStoreDirectory(source, suffix=suffix, mode=READONLY)
+    assert "brca1" in dstore
+    assert "brca" not in dstore
 
 
 def test_limit_counts_matches_not_directory_entries(tmp_dir):
@@ -1148,27 +1320,6 @@ def test_dropping_keeps_a_shared_checksum_a_completed_record_may_own(tmp_dir):
     assert dstore.md5("id_0.fasta") == get_text_hexdigest(done)
 
 
-def test_dropping_keeps_a_shared_checksum_owned_past_the_limit(tmp_dir):
-    """a completed record the limit hides still keeps its shared checksum"""
-    source = tmp_dir / "sharedhidden"
-    (source / MD5_TABLE).mkdir(parents=True)
-    (source / NOT_COMPLETED_TABLE).mkdir(parents=True)
-    for i in range(4):
-        (source / f"id_{i}.fasta").write_text(f">s{i}\nACGT\n")
-    dstore = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE, limit=1)
-    shown = {Path(m.unique_id).stem for m in dstore.completed}
-    hidden = next(f"id_{i}" for i in range(4) if f"id_{i}" not in shown)
-    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source=hidden)
-    (source / NOT_COMPLETED_TABLE / f"{hidden}.json").write_text(record.to_json())
-    legacy = source / MD5_TABLE / f"{hidden}.txt"
-    legacy.write_text(get_text_hexdigest((source / f"{hidden}.fasta").read_text()))
-
-    dstore.drop_not_completed()
-
-    assert not (source / NOT_COMPLETED_TABLE / f"{hidden}.json").exists()
-    assert legacy.exists()
-
-
 def test_zipped_md5_falls_back_to_the_older_checksum_name(tmp_dir):
     """the same fallback works inside an archive, which cannot be renamed"""
     source = tmp_dir / "ziplegacy"
@@ -1247,24 +1398,6 @@ def test_migrate_checksums_is_idempotent(legacy_md5_dstore):
     # it has not forgotten what it could not do
     assert got["ambiguous"] == first["ambiguous"]
     assert got["orphaned"] == first["orphaned"]
-
-
-def test_migrate_checksums_reads_past_the_limit(legacy_md5_dstore):
-    """a limited view does not make a record look absent"""
-    # limit truncates the member lists, and a stem seen in neither would
-    # then be attributed to whichever kind was in view, or called orphaned
-    dstore = DataStoreDirectory(
-        legacy_md5_dstore,
-        suffix="fasta",
-        mode=OVERWRITE,
-        limit=1,
-    )
-
-    got = dstore.migrate_checksums()
-
-    assert got["ambiguous"] == ["both"]
-    assert got["orphaned"] == ["gone"]
-    assert got["migrated"] == 2
 
 
 def test_migrate_checksums_keeps_a_checksum_already_under_the_new_name(tmp_dir):
@@ -1450,19 +1583,14 @@ def test_no_not_completed_subdir(nc_dstore):
 
 def test_limit_datastore(nc_dstore):
     assert len(nc_dstore) == len(nc_dstore.completed) + len(nc_dstore.not_completed)
-    nc_dstore._limit = len(nc_dstore.completed) // 2
-    nc_dstore._completed = []
-    nc_dstore._not_completed = []
-    assert len(nc_dstore.completed) == len(nc_dstore.not_completed) == nc_dstore.limit
-    assert len(nc_dstore) == len(nc_dstore.completed) + len(nc_dstore.not_completed)
-    nc_dstore.drop_not_completed()
-    assert len(nc_dstore) == len(nc_dstore.completed)
-    assert len(nc_dstore.not_completed) == 0
-    nc_dstore._limit = len(nc_dstore.completed) // 2
-    nc_dstore._completed = []
-    nc_dstore._not_completed = []
-    assert len(nc_dstore) == len(nc_dstore.completed) == nc_dstore.limit
-    assert len(nc_dstore.not_completed) == 0
+    limited = DataStoreDirectory(
+        nc_dstore.source,
+        suffix=nc_dstore.suffix,
+        mode=READONLY,
+        limit=len(nc_dstore.completed) // 2,
+    )
+    assert len(limited.completed) == len(limited.not_completed) == limited.limit
+    assert len(limited) == len(limited.completed) + len(limited.not_completed)
 
 
 def test_md5_sum(nc_dstore):
@@ -1971,25 +2099,28 @@ def test_write_log_readonly(ro_dstore):
         ro_dstore.write_log(unique_id="x", data="d")
 
 
-def test_summary_logs_malformed_continuation():
-    from unittest.mock import MagicMock
+@pytest.mark.parametrize(
+    ("log_text", "time"),
+    [
+        ("", ""),
+        ("2024-01-01\t00:00:00\n\tcontinuation without key", "2024-01-01"),
+        ("plain text\nwritten by hand\n", "plain text"),
+        ("2024-01-01\tstart\n2024-01-01\tother : value", "2024-01-01"),
+    ],
+)
+def test_summary_logs_shows_a_log_it_cannot_parse_with_blanks(w_dstore, log_text, time):
+    w_dstore.write_log(unique_id="bad.log", data=log_text)
 
-    log_text = "2024-01-01\t00:00:00\n\tcontinuation without key"
-    member = MagicMock()
-    member.read.return_value = log_text
-    member.unique_id = "bad.log"
-
-    class FakeDS(DataStoreDirectory):
-        @property
-        def logs(self):
-            return [member]
-
-    fake = FakeDS.__new__(FakeDS)
-    fake._completed = []
-    fake._not_completed = []
-    fake._init_vals = {}
-    with pytest.raises(ValueError, match="malformed log data"):
-        fake._summary_logs()
+    assert w_dstore._summary_logs() == [
+        {
+            "time": time,
+            "name": f"{data_store.LOG_TABLE}/bad.log",
+            "python_version": "",
+            "who": "",
+            "command": "",
+            "composable": "",
+        },
+    ]
 
 
 def test_tidy_and_check_suffix_empty():
@@ -2577,14 +2708,93 @@ def _failed_json(source):
     ).to_json()
 
 
+def _put_failure_on_disk(dstore, stem):
+    """store a failure for stem beside its completed record, with its checksum"""
+    # writing a failure through the store replaces a completed record of the
+    # same name, so a store holding both kinds is made on disk
+    data = _failed_json(stem)
+    (dstore.source / NOT_COMPLETED_TABLE / f"{stem}.json").write_text(data)
+    checksum = _checksum_name(f"{stem}.json", completed=False)
+    (dstore.source / MD5_TABLE / checksum).write_text(get_text_hexdigest(data))
+    return DataStoreDirectory(dstore.source, suffix=dstore.suffix, mode=dstore.mode)
+
+
 @pytest.fixture
 def twin_dstore(w_dstore):
     """abc is stored as both kinds, other only as completed, failed only not"""
     w_dstore.write(unique_id="abc", data=">abc\nACGT\n")
-    w_dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
     w_dstore.write(unique_id="other", data=">other\nACGT\n")
     w_dstore.write_not_completed(unique_id="failed", data=_failed_json("failed"))
-    return w_dstore
+    return _put_failure_on_disk(w_dstore, "abc")
+
+
+def _kinds(dstore):
+    return (
+        [m.unique_id for m in dstore.completed],
+        [m.unique_id for m in dstore.not_completed],
+    )
+
+
+@pytest.mark.parametrize("suffix", ["fasta", "custom.data", "fasta.gz"])
+def test_write_not_completed_replaces_completed(tmp_dir, suffix):
+    """in mode w a failure replaces the completed record it is written over"""
+    dstore = DataStoreDirectory(tmp_dir / "rep", suffix=suffix, mode=OVERWRITE)
+    dstore.write(unique_id="r1", data=">r1\nACGT\n")
+    dstore.write(unique_id="r2", data=">r2\nACGT\n")
+    failed = _failed_json("r1")
+
+    dstore.write_not_completed(unique_id="r1", data=failed)
+
+    expect = ([f"r2.{suffix}"], [f"{NOT_COMPLETED_TABLE}/r1.json"])
+    assert _kinds(dstore) == expect
+    assert dstore.not_completed[0].read() == failed
+    assert not (dstore.source / f"r1.{suffix}").exists()
+    assert _checksum_name(f"r1.{suffix}", completed=True) not in _checksums(dstore)
+    reopened = DataStoreDirectory(dstore.source, suffix=suffix, mode=READONLY)
+    assert _kinds(reopened) == expect
+
+
+def _store_and_writer_behind_it(tmp_dir):
+    """a store whose member lists predate a record another store wrote"""
+    source = tmp_dir / "stale"
+    dstore = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE)
+    dstore.write(unique_id="aaa", data=">aaa\nACGT\n")
+    assert _names(dstore) == ["aaa.fasta"]
+    other = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE)
+    other.write(unique_id="bbb", data=">bbb\nACGT\n")
+    assert _names(dstore) == ["aaa.fasta"]
+    return dstore
+
+
+def test_write_not_completed_replaces_a_record_another_store_wrote(tmp_dir):
+    dstore = _store_and_writer_behind_it(tmp_dir)
+
+    dstore.write_not_completed(unique_id="bbb", data=_failed_json("bbb"))
+
+    assert not (dstore.source / "bbb.fasta").exists()
+
+
+def test_drop_reaches_a_record_another_store_wrote(tmp_dir):
+    dstore = _store_and_writer_behind_it(tmp_dir)
+
+    dstore.drop(unique_id="bbb")
+
+    assert not (dstore.source / "bbb.fasta").exists()
+
+
+def test_write_not_completed_removes_the_replaced_records_legacy_checksum(tmp_dir):
+    """a shared checksum left by the replaced record goes with it"""
+    # under custom.data the completed record's stem is abc.custom, so its
+    # legacy checksum names a stem the failure abc does not hold
+    dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
+    dstore.write(unique_id="abc", data="x\n")
+    md5_dir = dstore.source / MD5_TABLE
+    (md5_dir / f"abc.custom.{COMPLETED_CHECKSUM}").rename(md5_dir / "abc.custom.txt")
+
+    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+
+    assert not (md5_dir / "abc.custom.txt").exists()
+    assert (md5_dir / _checksum_name("abc.json", completed=False)).exists()
 
 
 def _names(dstore):
@@ -2686,36 +2896,12 @@ def test_drop_refuses_an_id_with_nothing_to_name_a_record_by(twin_dstore, unique
     assert _every_path(twin_dstore.source) == before
 
 
-def test_drop_reaches_a_record_the_limit_hides(twin_dstore):
-    dstore = DataStoreDirectory(
-        twin_dstore.source, suffix="fasta", mode=OVERWRITE, limit=1
-    )
-    shown = {Path(m.unique_id).stem for m in dstore.completed}
-    hidden = next(stem for stem in ("abc", "other") if stem not in shown)
-
-    dstore.drop(unique_id=hidden)
-
-    assert not (dstore.source / f"{hidden}.fasta").exists()
-
-
-def test_drop_removes_every_compression_a_wildcard_suffix_holds(tmp_dir):
-    source = tmp_dir / "wild"
-    dstore = DataStoreDirectory(source, suffix="fasta*", mode=OVERWRITE)
-    (source / "abc.fasta").write_text(">abc\nACGT\n")
-    (source / "abc.fasta.gz").write_bytes(b"")
-    (source / "abcd.fasta").write_text(">abcd\nACGT\n")
-
-    dstore.drop(unique_id="abc")
-
-    assert sorted(p.name for p in source.glob("*.fasta*")) == ["abcd.fasta"]
-
-
 @pytest.mark.parametrize("unique_id", ["abc", "abc.custom.data", "abc.json"])
 def test_drop_under_a_suffix_the_table_cannot_split(tmp_dir, unique_id):
     dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
     dstore.write(unique_id="abc", data="x\n")
-    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
     dstore.write(unique_id="abcd", data="x\n")
+    dstore = _put_failure_on_disk(dstore, "abc")
 
     dstore.drop(unique_id=unique_id)
 
@@ -2728,7 +2914,7 @@ def test_drop_removes_both_shared_checksums_under_a_suffix_the_table_cannot_spli
 ):
     dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
     dstore.write(unique_id="abc", data="x\n")
-    dstore.write_not_completed(unique_id="abc", data=_failed_json("abc"))
+    dstore = _put_failure_on_disk(dstore, "abc")
     md5_dir = dstore.source / MD5_TABLE
     (md5_dir / f"abc.custom.{COMPLETED_CHECKSUM}").rename(md5_dir / "abc.custom.txt")
     (md5_dir / f"abc.{NOT_COMPLETED_CHECKSUM}").rename(md5_dir / "abc.txt")
@@ -2736,18 +2922,6 @@ def test_drop_removes_both_shared_checksums_under_a_suffix_the_table_cannot_spli
     dstore.drop(unique_id="abc")
 
     assert _checksums(dstore) == []
-
-
-@pytest.mark.parametrize("suffix", ["fast?", "fast[a]"])
-def test_drop_under_a_suffix_with_other_wildcards(tmp_dir, suffix):
-    source = tmp_dir / "wild"
-    dstore = DataStoreDirectory(source, suffix=suffix, mode=OVERWRITE)
-    (source / "abc.fasta").write_text(">abc\nACGT\n")
-    assert _names(dstore) == ["abc.fasta"]
-
-    dstore.drop(unique_id="abc")
-
-    assert not (source / "abc.fasta").exists()
 
 
 def test_drop_from_a_compressed_store(tmp_dir):

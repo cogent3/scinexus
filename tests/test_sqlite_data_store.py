@@ -146,6 +146,30 @@ def test_open_sqlite_db_rw(tmp_dir):
     db.close()
 
 
+def test_open_sqlite_db_rw_on_a_file_that_is_no_database_drops_its_connection(
+    tmp_dir, monkeypatch
+):
+    path = tmp_dir / "notadatabase.sqlitedb"
+    path.write_text("this is not a database\n" * 100)
+    opened = []
+    real_connect = sqlite3.connect
+
+    def spy(*args, **kwargs):
+        db = real_connect(*args, **kwargs)
+        opened.append(db)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", spy)
+
+    with pytest.raises(sqlite3.DatabaseError, match="file is not a database"):
+        open_sqlite_db_rw(path)
+
+    assert len(opened) == 1
+    # total_changes does not read the file, so only a closed connection raises
+    with pytest.raises(sqlite3.ProgrammingError, match="[Cc]losed"):
+        _ = opened[0].total_changes
+
+
 def test_rw_sql_dstore_mem():
     """in memory dstore with multiple writes verified via SQL"""
     dstore = DataStoreSqlite(_MEMORY, mode=OVERWRITE)
@@ -188,6 +212,226 @@ def test_logdata(tmp_dir, DATA_DIR):
     got = dstore.logs[0].read()
     assert got == log_text
     dstore.close()
+
+
+def _log_rows(dstore):
+    rows = dstore.db.execute(f"SELECT log_id, log_name, data FROM {LOG_TABLE}")
+    return [tuple(r) for r in rows.fetchall()]
+
+
+def test_a_session_keeps_every_log_it_writes(tmp_dir):
+    dstore = DataStoreSqlite(tmp_dir / "logs.sqlitedb", mode=OVERWRITE)
+    dstore.write(unique_id="r1", data="d1")
+    dstore.write_log(unique_id="run.log", data="run text")
+    dstore.write_log(unique_id="drop.log", data="drop text")
+
+    assert sorted(m.unique_id for m in dstore.logs) == [
+        f"{LOG_TABLE}/drop.log",
+        f"{LOG_TABLE}/run.log",
+    ]
+    assert dstore.read(f"{LOG_TABLE}/run.log") == "run text"
+    assert dstore.read(f"{LOG_TABLE}/drop.log") == "drop text"
+    # a record written by the session points to the session's first log
+    query = (
+        f"SELECT log_name FROM {LOG_TABLE} JOIN results USING (log_id) "
+        "WHERE record_id = ?"
+    )
+    assert dstore.db.execute(query, ("r1",)).fetchone()["log_name"] == "run.log"
+    dstore.close()
+
+
+def test_a_session_writing_a_log_name_twice_replaces_it(tmp_dir):
+    dstore = DataStoreSqlite(tmp_dir / "logs.sqlitedb", mode=OVERWRITE)
+    dstore.write_log(unique_id="run.log", data="first run")
+    dstore.write_log(unique_id="drop.log", data="first drop")
+    dstore.write_log(unique_id="last.log", data="last")
+    before = _log_rows(dstore)
+    dstore.write_log(unique_id="run.log", data="second run")
+    dstore.write_log(unique_id="drop.log", data="second drop")
+
+    # each log is overwritten in its own row
+    assert _log_rows(dstore) == [
+        (before[0][0], "run.log", "second run"),
+        (before[1][0], "drop.log", "second drop"),
+        (before[2][0], "last.log", "last"),
+    ]
+    dstore.close()
+
+
+def test_a_later_session_overwrites_a_log_nothing_points_to(tmp_dir):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="run.log", data="first run")
+    first.write_log(unique_id="drop.log", data="first drop")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write_log(unique_id="new.log", data="new")
+    drop_id = next(i for i, name, _ in _log_rows(second) if name == "drop.log")
+    second.write_log(unique_id="drop.log", data="second drop")
+
+    assert (drop_id, "drop.log", "second drop") in _log_rows(second)
+    assert len(_log_rows(second)) == 3
+    second.close()
+
+
+def test_a_later_session_leaves_a_log_records_point_to(tmp_dir):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write(unique_id="r1", data="d1")
+    first.write_log(unique_id="run.log", data="first run")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write_log(unique_id="new.log", data="new")
+    second.write_log(unique_id="run.log", data="second run")
+
+    query = (
+        f"SELECT log_name, {LOG_TABLE}.data FROM {LOG_TABLE} "
+        "JOIN results USING (log_id) WHERE record_id = ?"
+    )
+    assert tuple(second.db.execute(query, ("r1",)).fetchone()) == (None, "first run")
+    assert second.read(f"{LOG_TABLE}/run.log") == "second run"
+    second.close()
+
+
+def test_writing_a_log_clears_duplicate_names_nothing_points_to(tmp_dir):
+    """stores written before a name named one log can hold it twice"""
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="seed.log", data="seed")
+    for data in ("old1", "old2"):
+        first.db.execute(
+            f"INSERT INTO {LOG_TABLE}(log_name, data) VALUES (?, ?)",
+            ("run.log", data),
+        )
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write_log(unique_id="other.log", data="other")
+    second.write_log(unique_id="run.log", data="new")
+
+    names = sorted(m.unique_id for m in second.logs)
+    assert names == [f"{LOG_TABLE}/{n}" for n in ("other.log", "run.log", "seed.log")]
+    assert second.read(f"{LOG_TABLE}/run.log") == "new"
+    second.close()
+
+
+def test_a_session_takes_a_name_into_its_own_row(tmp_dir):
+    """the session's records point to its first row, so its log goes there"""
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="run.log", data="first")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write(unique_id="r1", data="d1")
+    second.write_log(unique_id="run.log", data="second")
+
+    # the first session's row has nothing pointing to it, so it is gone
+    query = (
+        f"SELECT log_name, {LOG_TABLE}.data FROM {LOG_TABLE} "
+        "JOIN results USING (log_id) WHERE record_id = ?"
+    )
+    assert tuple(second.db.execute(query, ("r1",)).fetchone()) == ("run.log", "second")
+    assert len(_log_rows(second)) == 1
+    second.close()
+
+
+def test_a_later_session_replaces_a_log_of_the_same_name(tmp_dir):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write(unique_id="r1", data="d1")
+    first.write_log(unique_id="run.log", data="first")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write_log(unique_id="run.log", data="second")
+
+    assert [m.unique_id for m in second.logs] == [f"{LOG_TABLE}/run.log"]
+    assert second.read(f"{LOG_TABLE}/run.log") == "second"
+    # the earlier session's row is kept, so its records still point to a row
+    names = {log_id: name for log_id, name, _ in _log_rows(second)}
+    query = "SELECT log_id FROM results WHERE record_id = ?"
+    log_id = second.db.execute(query, ("r1",)).fetchone()["log_id"]
+    assert log_id in names
+    assert names[log_id] is None
+    second.close()
+
+
+def test_a_failed_log_write_leaves_the_earlier_log_in_place(tmp_dir):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="run.log", data="first")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    with pytest.raises(sqlite3.ProgrammingError):
+        second.write_log(unique_id="run.log", data=["not", "storable"])
+
+    assert not second.db.in_transaction
+    assert second.read(f"{LOG_TABLE}/run.log") == "first"
+    second.close()
+
+
+def test_summary_logs_reads_a_log_written_as_bytes(DATA_DIR):
+    log_text = (DATA_DIR / "scitrack.log").read_text()
+    as_text = DataStoreSqlite(_MEMORY, mode=OVERWRITE)
+    as_text.write_log(unique_id="run.log", data=log_text)
+    as_bytes = DataStoreSqlite(_MEMORY, mode=OVERWRITE)
+    as_bytes.write_log(unique_id="run.log", data=log_text.encode("utf-8"))
+
+    expect = as_text._summary_logs()
+    assert expect[0]["python_version"]
+    assert as_bytes._summary_logs() == expect
+    as_text.close()
+    as_bytes.close()
+
+
+def test_summary_logs_reads_a_log_that_is_not_utf8():
+    dstore = DataStoreSqlite(_MEMORY, mode=OVERWRITE)
+    dstore.write_log(unique_id="bad.log", data=b"\xff\xfe\tnot utf8")
+
+    assert dstore._summary_logs() == [
+        {
+            "time": chr(0xFFFD) * 2,
+            "name": f"{LOG_TABLE}/bad.log",
+            "python_version": "",
+            "who": "",
+            "command": "",
+            "composable": "",
+        },
+    ]
+    dstore.close()
+
+
+@pytest.mark.parametrize("name", ["run.log", f"{LOG_TABLE}/run.log"])
+def test_append_mode_refuses_to_overwrite_a_log(tmp_dir, name):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="run.log", data="first")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=APPEND)
+    with pytest.raises(OSError, match="append mode"):
+        second.write_log(unique_id=name, data="second")
+
+    assert second.read(f"{LOG_TABLE}/run.log") == "first"
+    second.close()
+
+
+def test_append_mode_writes_a_log_named_like_a_record(tmp_dir):
+    """a log is checked against the logs, not against the records"""
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write(unique_id="run.log", data="a record")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=APPEND)
+    second.write_log(unique_id="run.log", data="a log")
+
+    assert second.read(f"{LOG_TABLE}/run.log") == "a log"
+    second.close()
 
 
 def test_log_member_ids_are_spelled_the_same_on_every_platform(
@@ -440,6 +684,45 @@ def test_write_success_replaces_not_completed(tmp_dir):
     dstore.close()
 
 
+def _kinds(dstore):
+    return (
+        [m.unique_id for m in dstore.completed],
+        [m.unique_id for m in dstore.not_completed],
+    )
+
+
+def test_write_not_completed_replaces_completed(tmp_dir):
+    """in mode w a failure replaces the completed record it is written over"""
+    path = tmp_dir / "test_replace_completed.sqlitedb"
+    failed = NotCompleted(NotCompletedType.FAIL, "dummy", "msg", source="r1")
+    dstore = DataStoreSqlite(path, mode=OVERWRITE)
+    dstore.write(unique_id="r1", data="completed data")
+    dstore.write(unique_id="r2", data="other data")
+
+    dstore.write_not_completed(unique_id="r1", data=failed.to_json())
+
+    assert _kinds(dstore) == (["r2"], ["r1"])
+    assert dstore.read("r1") == failed.to_json()
+    dstore.close()
+
+    reopened = DataStoreSqlite(path, mode=READONLY)
+    assert _kinds(reopened) == (["r2"], ["r1"])
+    assert reopened.read("r1") == failed.to_json()
+    reopened.close()
+
+
+def test_write_not_completed_twice_lists_one_member(tmp_dir):
+    """a failure written over itself is still one record"""
+    path = tmp_dir / "test_nc_twice.sqlitedb"
+    dstore = DataStoreSqlite(path, mode=OVERWRITE)
+    dstore.write_not_completed(unique_id="r1", data='{"first": 1}')
+    dstore.write_not_completed(unique_id="r1", data='{"second": 2}')
+
+    assert _kinds(dstore) == ([], ["r1"])
+    assert dstore.read("r1") == '{"second": 2}'
+    dstore.close()
+
+
 def test_read_log(tmp_dir, DATA_DIR):
     path = tmp_dir / "test_readlog.sqlitedb"
     dstore = DataStoreSqlite(path, mode=OVERWRITE)
@@ -496,6 +779,20 @@ def test_limit_on_writable(tmp_dir):
     path = tmp_dir / "test_limit.sqlitedb"
     with pytest.raises(ValueError):
         DataStoreSqlite(path, mode=OVERWRITE, limit=10)
+
+
+@pytest.mark.parametrize("mode", ["r", READONLY])
+def test_limit_on_readonly_given_either_way(tmp_dir, mode):
+    path = tmp_dir / "test_limit.sqlitedb"
+    writer = DataStoreSqlite(path, mode=OVERWRITE)
+    for i in range(3):
+        writer.write(unique_id=f"r{i}", data=f"d{i}")
+    writer.close()
+
+    dstore = DataStoreSqlite(path, mode=mode, limit=2)
+
+    assert len(dstore.completed) == 2
+    dstore.close()
 
 
 @pytest.mark.parametrize("table_name", ["", RESULT_TABLE])
@@ -1302,12 +1599,33 @@ def test_describe_sqlite_with_display(tmp_dir):
 
 
 def test_open_sqlite_db_ro_invalid_schema(tmp_dir):
+    """an invalid schema raises and leaves no connection open behind it"""
     path = tmp_dir / "bad_schema.sqlitedb"
     db = sqlite3.connect(str(path))
     db.execute("CREATE TABLE IF NOT EXISTS bogus(id INTEGER PRIMARY KEY)")
     db.close()
-    with pytest.raises(ValueError, match="valid schema"):
-        open_sqlite_db_ro(path)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        with pytest.raises(ValueError, match="valid schema"):
+            open_sqlite_db_ro(path)
+        gc.collect()
+
+    assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
+
+
+def test_open_sqlite_db_ro_not_a_database(tmp_dir):
+    """a file that is not a database raises and leaves no connection open"""
+    path = tmp_dir / "not_a_db.sqlitedb"
+    path.write_text("this is not a database\n" * 100)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        with pytest.raises(sqlite3.DatabaseError):
+            open_sqlite_db_ro(path)
+        gc.collect()
+
+    assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
 
 
 def test_lock_raises_when_db_none(tmp_dir):

@@ -42,7 +42,6 @@ class save_text:
 
     def main(self, data: str, identifier: str = "") -> DataMember:
         if isinstance(data, NotCompleted):
-            self.data_store.drop_not_completed(unique_id=identifier)
             return self.data_store.write_not_completed(
                 unique_id=identifier, data=data.to_json()
             )
