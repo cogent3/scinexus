@@ -2911,18 +2911,6 @@ def test_drop_reaches_a_record_the_limit_hides(twin_dstore):
     assert not (dstore.source / f"{hidden}.fasta").exists()
 
 
-def test_drop_removes_every_compression_a_wildcard_suffix_holds(tmp_dir):
-    source = tmp_dir / "wild"
-    dstore = DataStoreDirectory(source, suffix="fasta*", mode=OVERWRITE)
-    (source / "abc.fasta").write_text(">abc\nACGT\n")
-    (source / "abc.fasta.gz").write_bytes(b"")
-    (source / "abcd.fasta").write_text(">abcd\nACGT\n")
-
-    dstore.drop(unique_id="abc")
-
-    assert sorted(p.name for p in source.glob("*.fasta*")) == ["abcd.fasta"]
-
-
 @pytest.mark.parametrize("unique_id", ["abc", "abc.custom.data", "abc.json"])
 def test_drop_under_a_suffix_the_table_cannot_split(tmp_dir, unique_id):
     dstore = DataStoreDirectory(tmp_dir / "cd", suffix="custom.data", mode=OVERWRITE)
@@ -2949,18 +2937,6 @@ def test_drop_removes_both_shared_checksums_under_a_suffix_the_table_cannot_spli
     dstore.drop(unique_id="abc")
 
     assert _checksums(dstore) == []
-
-
-@pytest.mark.parametrize("suffix", ["fast?", "fast[a]"])
-def test_drop_under_a_suffix_with_other_wildcards(tmp_dir, suffix):
-    source = tmp_dir / "wild"
-    dstore = DataStoreDirectory(source, suffix=suffix, mode=OVERWRITE)
-    (source / "abc.fasta").write_text(">abc\nACGT\n")
-    assert _names(dstore) == ["abc.fasta"]
-
-    dstore.drop(unique_id="abc")
-
-    assert not (source / "abc.fasta").exists()
 
 
 def test_drop_from_a_compressed_store(tmp_dir):

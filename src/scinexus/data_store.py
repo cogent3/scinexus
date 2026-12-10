@@ -726,6 +726,12 @@ class DataStoreDirectory(DataStoreABC):
         source = Path(source)
         self._source = source.expanduser()
         self.suffix = _tidy_and_check_suffix(suffix)
+        if self._mode is not READONLY and _has_wildcard(self.suffix):
+            msg = (
+                f"suffix {self.suffix!r} has a wildcard, which only a "
+                "read-only store accepts"
+            )
+            raise ValueError(msg)
         self._verbose = verbose
         self._source_check_create(self._mode)
         self._limit = limit
@@ -894,16 +900,7 @@ class DataStoreDirectory(DataStoreABC):
         with self._cache_lock:
             # read from the directories rather than the member properties,
             # which limit truncates
-            if _has_wildcard(self.suffix):
-                # a wildcard suffix has no one name to look for, so every
-                # compression it admits is matched by stem
-                completed = [
-                    p
-                    for p in self.source.glob(f"{glob.escape(stem)}.*")
-                    if _is_record(p.name, self.suffix) and _record_stem(p.name) == stem
-                ]
-            else:
-                completed = _files_named(self.source, f"{stem}.{self.suffix}")
+            completed = _files_named(self.source, f"{stem}.{self.suffix}")
             not_completed = _files_named(
                 self.source / NOT_COMPLETED_TABLE, f"{stem}.json"
             )
