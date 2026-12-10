@@ -421,6 +421,15 @@ class DataStoreABC(LockMixin, ABC):
             msg = "cannot overwrite existing record in append mode"
             raise OSError(msg)
 
+    def _check_log_writable(self, name: str) -> None:
+        self._refuse_readonly()
+        if self.mode is not APPEND:
+            return
+        member_id = Path(_member_id(LOG_TABLE, name)).parts
+        if any(Path(m.unique_id).parts == member_id for m in self.logs):
+            msg = "cannot overwrite existing log in append mode"
+            raise OSError(msg)
+
     @abstractmethod
     def write(self, *, unique_id: str, data: str | bytes) -> None:
         self._check_writable(unique_id)
@@ -431,7 +440,7 @@ class DataStoreABC(LockMixin, ABC):
 
     @abstractmethod
     def write_log(self, *, unique_id: str, data: str | bytes) -> None:
-        self._check_writable(unique_id)
+        self._check_log_writable(unique_id)
 
     @property
     def members(self) -> list[DataMemberABC]:
@@ -1030,7 +1039,7 @@ class DataStoreDirectory(DataStoreABC):
         # treats an input's completed and failed records as one, so either
         # refuses a write of the other. a log is not a record of an input
         if subdir == LOG_TABLE:
-            self._refuse_readonly()
+            self._check_log_writable(unique_id)
         else:
             self._check_writable(
                 self._record_name(given, self.suffix)[0],
@@ -1160,6 +1169,9 @@ class DataStoreDirectory(DataStoreABC):
         ValueError
             if unique_id does not name a record, or names a compression.
             Logs are written as plain .log whatever the store's suffix is
+        OSError
+            if the store is read only, or is in append mode and already
+            holds a log of that name
         """
         (self.source / LOG_TABLE).mkdir(parents=True, exist_ok=True)
         _ = self._write(subdir=LOG_TABLE, unique_id=unique_id, suffix="log", data=data)

@@ -421,6 +421,27 @@ def test_append_mode_refuses_to_rewrite_a_respelled_not_completed(w_dstore):
         w_dstore.write_not_completed(unique_id="nc1.json", data="{}")
 
 
+@pytest.mark.parametrize("name", ["run.log", "run"])
+def test_append_mode_refuses_to_overwrite_a_log(w_dstore, name):
+    w_dstore.write_log(unique_id="run.log", data="first")
+    w_dstore._mode = APPEND
+
+    with pytest.raises(OSError, match="append mode"):
+        w_dstore.write_log(unique_id=name, data="second")
+
+    log_path = w_dstore.source / data_store.LOG_TABLE / "run.log"
+    assert log_path.read_text() == "first"
+
+
+def test_append_mode_writes_a_new_log(w_dstore):
+    w_dstore.write_log(unique_id="run.log", data="first")
+    w_dstore._mode = APPEND
+
+    w_dstore.write_log(unique_id="drop.log", data="drop text")
+
+    assert len(w_dstore.logs) == 2
+
+
 def test_append_mode_refuses_a_failure_beside_a_json_completed_record(write_dir):
     """a json store's completed nc1.json and failed nc1 are the same input"""
     dstore = DataStoreDirectory(write_dir, suffix="json", mode=OVERWRITE)

@@ -374,6 +374,35 @@ def test_a_failed_log_write_leaves_the_earlier_log_in_place(tmp_dir):
     second.close()
 
 
+@pytest.mark.parametrize("name", ["run.log", f"{LOG_TABLE}/run.log"])
+def test_append_mode_refuses_to_overwrite_a_log(tmp_dir, name):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="run.log", data="first")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=APPEND)
+    with pytest.raises(OSError, match="append mode"):
+        second.write_log(unique_id=name, data="second")
+
+    assert second.read(f"{LOG_TABLE}/run.log") == "first"
+    second.close()
+
+
+def test_append_mode_writes_a_log_named_like_a_record(tmp_dir):
+    """a log is checked against the logs, not against the records"""
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write(unique_id="run.log", data="a record")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=APPEND)
+    second.write_log(unique_id="run.log", data="a log")
+
+    assert second.read(f"{LOG_TABLE}/run.log") == "a log"
+    second.close()
+
+
 def test_log_member_ids_are_spelled_the_same_on_every_platform(
     tmp_dir,
     monkeypatch,
