@@ -738,8 +738,22 @@ class DataStoreDirectory(DataStoreABC):
             return self._holds(item)
         # a bare input name such as "brca1" is in the store whether its
         # record completed or failed
-        completed = f"{item}.{self.suffix}" if self.suffix not in item else item
         failed = _member_id(NOT_COMPLETED_TABLE, self._record_name(item, "json")[0])
+        if _has_wildcard(self.suffix):
+            name = Path(item).name
+            pattern = f"{glob.escape(name)}.{self.suffix}"
+            # the pattern alone lets "dup" match dup.fasta.fasta, whose stem
+            # is dup.fasta, so the stem must agree as well
+            stem = _record_stem(name)
+            return self._holds(failed) or any(
+                m.unique_id == name
+                or (
+                    fnmatchcase(m.unique_id, pattern)
+                    and _record_stem(m.unique_id) == stem
+                )
+                for m in self.completed
+            )
+        completed = f"{item}.{self.suffix}" if self.suffix not in item else item
         return self._holds(completed, failed)
 
     def _source_check_create(self, mode: Mode) -> None:
