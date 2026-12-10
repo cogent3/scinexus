@@ -1132,6 +1132,22 @@ def test_a_suffix_may_carry_a_trailing_wildcard(tmp_dir):
     ]
 
 
+@pytest.mark.parametrize(
+    ("suffix", "mode"),
+    list(product(["fasta*", "fast?", "fast[a]"], [OVERWRITE, APPEND])),
+)
+def test_a_writable_store_refuses_a_wildcard_suffix(tmp_dir, suffix, mode):
+    source = tmp_dir / "wild"
+    with pytest.raises(ValueError, match="wildcard"):
+        DataStoreDirectory(source, suffix=suffix, mode=mode)
+    assert not source.exists()
+
+
+def test_a_writable_store_strips_a_leading_wildcard(tmp_dir):
+    dstore = DataStoreDirectory(tmp_dir / "lead", suffix="*.fasta", mode=OVERWRITE)
+    assert dstore.suffix == "fasta"
+
+
 @pytest.fixture
 def wild_dstore(tmp_dir):
     source = tmp_dir / "wild"
