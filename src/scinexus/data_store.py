@@ -476,7 +476,10 @@ class DataStoreABC(LockMixin, ABC):
         rows = []
         for record in self.logs:
             data = record.read()
-            text = data.decode("utf-8") if isinstance(data, bytes) else str(data)
+            if isinstance(data, bytes):
+                text = data.decode("utf-8", errors="replace")
+            else:
+                text = str(data)
             lines = text.splitlines() or [""]
             first = lines.pop(0).split("\t")
             row = {"time": first[0], "name": record.unique_id}

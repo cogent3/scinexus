@@ -388,6 +388,23 @@ def test_summary_logs_reads_a_log_written_as_bytes(DATA_DIR):
     as_bytes.close()
 
 
+def test_summary_logs_reads_a_log_that_is_not_utf8():
+    dstore = DataStoreSqlite(_MEMORY, mode=OVERWRITE)
+    dstore.write_log(unique_id="bad.log", data=b"\xff\xfe\tnot utf8")
+
+    assert dstore._summary_logs() == [
+        {
+            "time": chr(0xFFFD) * 2,
+            "name": f"{LOG_TABLE}/bad.log",
+            "python_version": "",
+            "who": "",
+            "command": "",
+            "composable": "",
+        },
+    ]
+    dstore.close()
+
+
 @pytest.mark.parametrize("name", ["run.log", f"{LOG_TABLE}/run.log"])
 def test_append_mode_refuses_to_overwrite_a_log(tmp_dir, name):
     path = tmp_dir / "logs.sqlitedb"
