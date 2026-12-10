@@ -79,7 +79,11 @@ def open_sqlite_db_rw(path: str | Path) -> sqlite3.Connection:
     Handle to a sqlite3 session
     """
     db = _connect_sqlite_db_rw(path)
-    _create_schema(db)
+    try:
+        _create_schema(db)
+    except BaseException:
+        db.close()
+        raise
     return db
 
 

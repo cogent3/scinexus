@@ -146,6 +146,30 @@ def test_open_sqlite_db_rw(tmp_dir):
     db.close()
 
 
+def test_open_sqlite_db_rw_on_a_file_that_is_no_database_drops_its_connection(
+    tmp_dir, monkeypatch
+):
+    path = tmp_dir / "notadatabase.sqlitedb"
+    path.write_text("this is not a database\n" * 100)
+    opened = []
+    real_connect = sqlite3.connect
+
+    def spy(*args, **kwargs):
+        db = real_connect(*args, **kwargs)
+        opened.append(db)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", spy)
+
+    with pytest.raises(sqlite3.DatabaseError, match="file is not a database"):
+        open_sqlite_db_rw(path)
+
+    assert len(opened) == 1
+    # total_changes does not read the file, so only a closed connection raises
+    with pytest.raises(sqlite3.ProgrammingError, match="[Cc]losed"):
+        _ = opened[0].total_changes
+
+
 def test_rw_sql_dstore_mem():
     """in memory dstore with multiple writes verified via SQL"""
     dstore = DataStoreSqlite(_MEMORY, mode=OVERWRITE)
