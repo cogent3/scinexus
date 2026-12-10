@@ -467,10 +467,17 @@ class DataStoreABC(LockMixin, ABC):
     def not_completed(self) -> list[DataMemberABC]: ...
 
     def _summary_logs(self) -> list[dict]:
-        """returns a list of dicts summarising log files"""
+        """returns a list of dicts summarising log files
+
+        The time is the first line up to its first tab. Any other field the
+        log does not hold, as in one not written by scitrack, is an empty
+        string.
+        """
         rows = []
         for record in self.logs:
-            lines = str(record.read()).splitlines()
+            data = record.read()
+            text = data.decode("utf-8") if isinstance(data, bytes) else str(data)
+            lines = text.splitlines() or [""]
             first = lines.pop(0).split("\t")
             row = {"time": first[0], "name": record.unique_id}
             key: str | None = None
@@ -478,18 +485,17 @@ class DataStoreABC(LockMixin, ABC):
             for line in lines:
                 parts = line.split("\t")[-1].split(" : ", maxsplit=1)
                 if len(parts) == 1:
-                    if key is None:
-                        msg = "malformed log data: continuation line before any key"
-                        raise ValueError(msg)
-                    mapped[key] += parts[0]
+                    # text before any key has no field to belong to
+                    if key is not None:
+                        mapped[key] += parts[0]
                     continue
 
                 key = parts[0]
                 mapped[key] = parts[1]
 
-            row["python_version"] = mapped["python"]
-            row["who"] = mapped["user"]
-            row["command"] = mapped["command_string"]
+            row["python_version"] = mapped.get("python", "")
+            row["who"] = mapped.get("user", "")
+            row["command"] = mapped.get("command_string", "")
             row["composable"] = mapped.get("composable function", "")
             rows.append(row)
         return rows

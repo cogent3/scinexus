@@ -374,6 +374,20 @@ def test_a_failed_log_write_leaves_the_earlier_log_in_place(tmp_dir):
     second.close()
 
 
+def test_summary_logs_reads_a_log_written_as_bytes(DATA_DIR):
+    log_text = (DATA_DIR / "scitrack.log").read_text()
+    as_text = DataStoreSqlite(_MEMORY, mode=OVERWRITE)
+    as_text.write_log(unique_id="run.log", data=log_text)
+    as_bytes = DataStoreSqlite(_MEMORY, mode=OVERWRITE)
+    as_bytes.write_log(unique_id="run.log", data=log_text.encode("utf-8"))
+
+    expect = as_text._summary_logs()
+    assert expect[0]["python_version"]
+    assert as_bytes._summary_logs() == expect
+    as_text.close()
+    as_bytes.close()
+
+
 @pytest.mark.parametrize("name", ["run.log", f"{LOG_TABLE}/run.log"])
 def test_append_mode_refuses_to_overwrite_a_log(tmp_dir, name):
     path = tmp_dir / "logs.sqlitedb"

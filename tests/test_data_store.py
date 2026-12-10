@@ -2138,25 +2138,28 @@ def test_write_log_readonly(ro_dstore):
         ro_dstore.write_log(unique_id="x", data="d")
 
 
-def test_summary_logs_malformed_continuation():
-    from unittest.mock import MagicMock
+@pytest.mark.parametrize(
+    ("log_text", "time"),
+    [
+        ("", ""),
+        ("2024-01-01\t00:00:00\n\tcontinuation without key", "2024-01-01"),
+        ("plain text\nwritten by hand\n", "plain text"),
+        ("2024-01-01\tstart\n2024-01-01\tother : value", "2024-01-01"),
+    ],
+)
+def test_summary_logs_shows_a_log_it_cannot_parse_with_blanks(w_dstore, log_text, time):
+    w_dstore.write_log(unique_id="bad.log", data=log_text)
 
-    log_text = "2024-01-01\t00:00:00\n\tcontinuation without key"
-    member = MagicMock()
-    member.read.return_value = log_text
-    member.unique_id = "bad.log"
-
-    class FakeDS(DataStoreDirectory):
-        @property
-        def logs(self):
-            return [member]
-
-    fake = FakeDS.__new__(FakeDS)
-    fake._completed = []
-    fake._not_completed = []
-    fake._init_vals = {}
-    with pytest.raises(ValueError, match="malformed log data"):
-        fake._summary_logs()
+    assert w_dstore._summary_logs() == [
+        {
+            "time": time,
+            "name": f"{data_store.LOG_TABLE}/bad.log",
+            "python_version": "",
+            "who": "",
+            "command": "",
+            "composable": "",
+        },
+    ]
 
 
 def test_tidy_and_check_suffix_empty():
