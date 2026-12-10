@@ -438,6 +438,67 @@ class DataStoreSqlite(DataStoreABC):
             (timestamp,),
         )["log_id"]
 
+    def _write_log_row(self, name: str, data: str | bytes) -> None:
+        # a name names one log. a row that results point to keeps its data for
+        # them and gives the name up. a row nothing points to is overwritten,
+        # unless the session's own row can take the name, since the session's
+        # results point there
+        others = "log_name = ? AND log_id IS NOT ?"
+        referenced = f"SELECT log_id FROM {RESULT_TABLE} WHERE log_id IS NOT NULL"
+        # one transaction, so a failure part way cannot leave the name on no log
+        with self._cache_lock:
+            db = self.db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = db.execute(
+                    f"SELECT log_name FROM {LOG_TABLE} WHERE log_id = ?",
+                    (self._log_id,),
+                )
+                session_name = cursor.fetchone()["log_name"]
+                cursor.close()
+                if session_name in (None, name):
+                    target = self._log_id
+                else:
+                    cursor = db.execute(
+                        f"SELECT log_id FROM {LOG_TABLE} WHERE log_name = ? "
+                        f"AND log_id NOT IN ({referenced}) "
+                        "ORDER BY log_id LIMIT 1",
+                        (name,),
+                    )
+                    row = cursor.fetchone()
+                    cursor.close()
+                    target = None if row is None else row["log_id"]
+                # IS NOT rather than != so a target of None excludes no row. a
+                # store written before a name named one log can hold it on
+                # several rows, which all go here
+                db.execute(
+                    f"DELETE FROM {LOG_TABLE} WHERE {others} "
+                    f"AND log_id NOT IN ({referenced})",
+                    (name, target),
+                )
+                db.execute(
+                    f"UPDATE {LOG_TABLE} SET log_name = NULL WHERE {others}",
+                    (name, target),
+                )
+                now = datetime.datetime.now(tz=datetime.UTC)
+                if target is None:
+                    db.execute(
+                        f"INSERT INTO {LOG_TABLE}(log_name, date, data) "
+                        "VALUES (?, ?, ?)",
+                        (name, now, data),
+                    )
+                else:
+                    db.execute(
+                        f"UPDATE {LOG_TABLE} SET log_name = ?, date = ?, data = ? "
+                        "WHERE log_id = ?",
+                        (name, now, data, target),
+                    )
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+
     def close(self) -> None:
         """release the lock and the connection, ending the store's life
 
@@ -586,9 +647,7 @@ class DataStoreSqlite(DataStoreABC):
             self._init_log()
 
         if table_name == LOG_TABLE:
-            # TODO how to evaluate whether writing a new log?
-            cmnd = f"UPDATE {table_name} SET data =?, log_name =? WHERE log_id=?"
-            self._execute(cmnd, (data, unique_id, self._log_id))
+            self._write_log_row(unique_id, data)
             return None
 
         md5 = get_text_hexdigest(data)

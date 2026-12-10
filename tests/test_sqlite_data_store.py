@@ -214,6 +214,166 @@ def test_logdata(tmp_dir, DATA_DIR):
     dstore.close()
 
 
+def _log_rows(dstore):
+    rows = dstore.db.execute(f"SELECT log_id, log_name, data FROM {LOG_TABLE}")
+    return [tuple(r) for r in rows.fetchall()]
+
+
+def test_a_session_keeps_every_log_it_writes(tmp_dir):
+    dstore = DataStoreSqlite(tmp_dir / "logs.sqlitedb", mode=OVERWRITE)
+    dstore.write(unique_id="r1", data="d1")
+    dstore.write_log(unique_id="run.log", data="run text")
+    dstore.write_log(unique_id="drop.log", data="drop text")
+
+    assert sorted(m.unique_id for m in dstore.logs) == [
+        f"{LOG_TABLE}/drop.log",
+        f"{LOG_TABLE}/run.log",
+    ]
+    assert dstore.read(f"{LOG_TABLE}/run.log") == "run text"
+    assert dstore.read(f"{LOG_TABLE}/drop.log") == "drop text"
+    # a record written by the session points to the session's first log
+    query = (
+        f"SELECT log_name FROM {LOG_TABLE} JOIN results USING (log_id) "
+        "WHERE record_id = ?"
+    )
+    assert dstore.db.execute(query, ("r1",)).fetchone()["log_name"] == "run.log"
+    dstore.close()
+
+
+def test_a_session_writing_a_log_name_twice_replaces_it(tmp_dir):
+    dstore = DataStoreSqlite(tmp_dir / "logs.sqlitedb", mode=OVERWRITE)
+    dstore.write_log(unique_id="run.log", data="first run")
+    dstore.write_log(unique_id="drop.log", data="first drop")
+    dstore.write_log(unique_id="last.log", data="last")
+    before = _log_rows(dstore)
+    dstore.write_log(unique_id="run.log", data="second run")
+    dstore.write_log(unique_id="drop.log", data="second drop")
+
+    # each log is overwritten in its own row
+    assert _log_rows(dstore) == [
+        (before[0][0], "run.log", "second run"),
+        (before[1][0], "drop.log", "second drop"),
+        (before[2][0], "last.log", "last"),
+    ]
+    dstore.close()
+
+
+def test_a_later_session_overwrites_a_log_nothing_points_to(tmp_dir):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="run.log", data="first run")
+    first.write_log(unique_id="drop.log", data="first drop")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write_log(unique_id="new.log", data="new")
+    drop_id = next(i for i, name, _ in _log_rows(second) if name == "drop.log")
+    second.write_log(unique_id="drop.log", data="second drop")
+
+    assert (drop_id, "drop.log", "second drop") in _log_rows(second)
+    assert len(_log_rows(second)) == 3
+    second.close()
+
+
+def test_a_later_session_leaves_a_log_records_point_to(tmp_dir):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write(unique_id="r1", data="d1")
+    first.write_log(unique_id="run.log", data="first run")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write_log(unique_id="new.log", data="new")
+    second.write_log(unique_id="run.log", data="second run")
+
+    query = (
+        f"SELECT log_name, {LOG_TABLE}.data FROM {LOG_TABLE} "
+        "JOIN results USING (log_id) WHERE record_id = ?"
+    )
+    assert tuple(second.db.execute(query, ("r1",)).fetchone()) == (None, "first run")
+    assert second.read(f"{LOG_TABLE}/run.log") == "second run"
+    second.close()
+
+
+def test_writing_a_log_clears_duplicate_names_nothing_points_to(tmp_dir):
+    """stores written before a name named one log can hold it twice"""
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="seed.log", data="seed")
+    for data in ("old1", "old2"):
+        first.db.execute(
+            f"INSERT INTO {LOG_TABLE}(log_name, data) VALUES (?, ?)",
+            ("run.log", data),
+        )
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write_log(unique_id="other.log", data="other")
+    second.write_log(unique_id="run.log", data="new")
+
+    names = sorted(m.unique_id for m in second.logs)
+    assert names == [f"{LOG_TABLE}/{n}" for n in ("other.log", "run.log", "seed.log")]
+    assert second.read(f"{LOG_TABLE}/run.log") == "new"
+    second.close()
+
+
+def test_a_session_takes_a_name_into_its_own_row(tmp_dir):
+    """the session's records point to its first row, so its log goes there"""
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="run.log", data="first")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write(unique_id="r1", data="d1")
+    second.write_log(unique_id="run.log", data="second")
+
+    # the first session's row has nothing pointing to it, so it is gone
+    query = (
+        f"SELECT log_name, {LOG_TABLE}.data FROM {LOG_TABLE} "
+        "JOIN results USING (log_id) WHERE record_id = ?"
+    )
+    assert tuple(second.db.execute(query, ("r1",)).fetchone()) == ("run.log", "second")
+    assert len(_log_rows(second)) == 1
+    second.close()
+
+
+def test_a_later_session_replaces_a_log_of_the_same_name(tmp_dir):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write(unique_id="r1", data="d1")
+    first.write_log(unique_id="run.log", data="first")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    second.write_log(unique_id="run.log", data="second")
+
+    assert [m.unique_id for m in second.logs] == [f"{LOG_TABLE}/run.log"]
+    assert second.read(f"{LOG_TABLE}/run.log") == "second"
+    # the earlier session's row is kept, so its records still point to a row
+    names = {log_id: name for log_id, name, _ in _log_rows(second)}
+    query = "SELECT log_id FROM results WHERE record_id = ?"
+    log_id = second.db.execute(query, ("r1",)).fetchone()["log_id"]
+    assert log_id in names
+    assert names[log_id] is None
+    second.close()
+
+
+def test_a_failed_log_write_leaves_the_earlier_log_in_place(tmp_dir):
+    path = tmp_dir / "logs.sqlitedb"
+    first = DataStoreSqlite(path, mode=OVERWRITE)
+    first.write_log(unique_id="run.log", data="first")
+    first.close()
+
+    second = DataStoreSqlite(path, mode=OVERWRITE)
+    with pytest.raises(sqlite3.ProgrammingError):
+        second.write_log(unique_id="run.log", data=["not", "storable"])
+
+    assert not second.db.in_transaction
+    assert second.read(f"{LOG_TABLE}/run.log") == "first"
+    second.close()
+
+
 def test_log_member_ids_are_spelled_the_same_on_every_platform(
     tmp_dir,
     monkeypatch,
