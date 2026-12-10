@@ -781,6 +781,20 @@ def test_limit_on_writable(tmp_dir):
         DataStoreSqlite(path, mode=OVERWRITE, limit=10)
 
 
+@pytest.mark.parametrize("mode", ["r", READONLY])
+def test_limit_on_readonly_given_either_way(tmp_dir, mode):
+    path = tmp_dir / "test_limit.sqlitedb"
+    writer = DataStoreSqlite(path, mode=OVERWRITE)
+    for i in range(3):
+        writer.write(unique_id=f"r{i}", data=f"d{i}")
+    writer.close()
+
+    dstore = DataStoreSqlite(path, mode=mode, limit=2)
+
+    assert len(dstore.completed) == 2
+    dstore.close()
+
+
 @pytest.mark.parametrize("table_name", ["", RESULT_TABLE])
 def test_new_write_id_includes_table(table_name):
     """correctly handles table name if included in unique id"""

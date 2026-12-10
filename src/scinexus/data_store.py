@@ -750,6 +750,9 @@ class DataStoreDirectory(DataStoreABC):
                 "read-only store accepts"
             )
             raise ValueError(msg)
+        if self._mode is not READONLY and limit is not None:
+            msg = "Using limit argument is only valid for readonly datastores"
+            raise ValueError(msg)
         self._verbose = verbose
         self._source_check_create(self._mode)
         self._limit = limit
@@ -867,14 +870,13 @@ class DataStoreDirectory(DataStoreABC):
 
             self._unlink_unowned_legacy_checksums(dropped)
             if not target:
-                # reset _not_completed to force not_completed to rebuild it.
-                # limit makes it a view, so the rebuild may show records
-                # this pass was not asked about
+                # reset _not_completed to force not_completed to rebuild it
                 self._not_completed: list[DataMemberABC] = []
 
     def _drop_completed(self, unique_id: str) -> None:
         wanted = self._record_name(unique_id, self.suffix)[0]
-        # looked for on disk, since limit can hide it from the member list
+        # looked for on disk, since the member list is a cache another
+        # writer cannot have updated
         path = self.source / wanted
         with self._cache_lock:
             if not path.exists():
@@ -920,7 +922,7 @@ class DataStoreDirectory(DataStoreABC):
 
         with self._cache_lock:
             # read from the directories rather than the member properties,
-            # which limit truncates
+            # which answer from a cache another writer cannot have updated
             completed = _files_named(self.source, f"{stem}.{self.suffix}")
             not_completed = _files_named(
                 self.source / NOT_COMPLETED_TABLE, f"{stem}.json"
@@ -1242,7 +1244,7 @@ class DataStoreDirectory(DataStoreABC):
                 legacy.unlink()
 
     def _stems_on_disk(self, subdir: str, suffix: str) -> set[str]:
-        """stems of every record stored in subdir, whatever limit hides"""
+        """stems of every record stored in subdir, read from disk"""
         return {
             _record_stem(p.name)
             for p in (self.source / subdir).glob("*")
@@ -1280,9 +1282,9 @@ class DataStoreDirectory(DataStoreABC):
 
         md5_dir = self.source / MD5_TABLE
         # read from the directories rather than the member properties,
-        # which limit truncates and which answer from a cache another
-        # writer cannot have updated. attributing a file to a record that
-        # is merely out of view is the guess this exists to avoid
+        # which answer from a cache another writer cannot have updated.
+        # attributing a file to a record that is merely out of view is the
+        # guess this exists to avoid
         completed = self._stems_on_disk("", self.suffix)
         not_completed = self._stems_on_disk(NOT_COMPLETED_TABLE, "json")
 

@@ -606,34 +606,6 @@ def test_drop_not_completed_without_md5_file(mixed_md5_dstore):
     assert list((source / MD5_TABLE).glob("*")) == []
 
 
-def test_drop_not_completed_keeps_what_limit_hides(nc_dstore):
-    """a full drop empties the limited view and keeps the rest"""
-    nc_dstore._limit = 1
-    nc_dstore._not_completed = []
-    nc_dir = nc_dstore.source / NOT_COMPLETED_TABLE
-    assert len(nc_dstore.not_completed) == 1
-    assert len(list(nc_dir.glob("*.json"))) == 3
-
-    nc_dstore.drop_not_completed()
-
-    # records remain, so the directory is still in use
-    assert nc_dir.exists()
-    assert len(list(nc_dir.glob("*.json"))) == 2
-
-
-def test_drop_not_completed_by_id_keeps_what_limit_hides(nc_dstore):
-    """a record the limited view omits is not dropped by identifier"""
-    nc_dstore._limit = 1
-    nc_dstore._not_completed = []
-    nc_dir = nc_dstore.source / NOT_COMPLETED_TABLE
-    shown = {Path(m.unique_id).name for m in nc_dstore.not_completed}
-    hidden = next(p for p in nc_dir.glob("*.json") if p.name not in shown)
-
-    nc_dstore.drop_not_completed(unique_id=hidden.stem)
-
-    assert hidden.exists()
-
-
 @pytest.mark.parametrize(
     "unique_id",
     ["nc1", "nc1.fasta", "nc1.json", "nc1.txt", "a.b.fasta"],
@@ -1189,6 +1161,14 @@ def test_a_writable_store_refuses_a_wildcard_suffix(tmp_dir, suffix, mode):
     assert not source.exists()
 
 
+@pytest.mark.parametrize("mode", [OVERWRITE, APPEND, "w", "a"])
+def test_a_writable_store_refuses_a_limit(tmp_dir, mode):
+    source = tmp_dir / "limited"
+    with pytest.raises(ValueError, match="readonly"):
+        DataStoreDirectory(source, suffix="fasta", mode=mode, limit=1)
+    assert not source.exists()
+
+
 def test_a_writable_store_strips_a_leading_wildcard(tmp_dir):
     dstore = DataStoreDirectory(tmp_dir / "lead", suffix="*.fasta", mode=OVERWRITE)
     assert dstore.suffix == "fasta"
@@ -1340,27 +1320,6 @@ def test_dropping_keeps_a_shared_checksum_a_completed_record_may_own(tmp_dir):
     assert dstore.md5("id_0.fasta") == get_text_hexdigest(done)
 
 
-def test_dropping_keeps_a_shared_checksum_owned_past_the_limit(tmp_dir):
-    """a completed record the limit hides still keeps its shared checksum"""
-    source = tmp_dir / "sharedhidden"
-    (source / MD5_TABLE).mkdir(parents=True)
-    (source / NOT_COMPLETED_TABLE).mkdir(parents=True)
-    for i in range(4):
-        (source / f"id_{i}.fasta").write_text(f">s{i}\nACGT\n")
-    dstore = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE, limit=1)
-    shown = {Path(m.unique_id).stem for m in dstore.completed}
-    hidden = next(f"id_{i}" for i in range(4) if f"id_{i}" not in shown)
-    record = NotCompleted(NotCompletedType.ERROR, "location", "message", source=hidden)
-    (source / NOT_COMPLETED_TABLE / f"{hidden}.json").write_text(record.to_json())
-    legacy = source / MD5_TABLE / f"{hidden}.txt"
-    legacy.write_text(get_text_hexdigest((source / f"{hidden}.fasta").read_text()))
-
-    dstore.drop_not_completed()
-
-    assert not (source / NOT_COMPLETED_TABLE / f"{hidden}.json").exists()
-    assert legacy.exists()
-
-
 def test_zipped_md5_falls_back_to_the_older_checksum_name(tmp_dir):
     """the same fallback works inside an archive, which cannot be renamed"""
     source = tmp_dir / "ziplegacy"
@@ -1439,24 +1398,6 @@ def test_migrate_checksums_is_idempotent(legacy_md5_dstore):
     # it has not forgotten what it could not do
     assert got["ambiguous"] == first["ambiguous"]
     assert got["orphaned"] == first["orphaned"]
-
-
-def test_migrate_checksums_reads_past_the_limit(legacy_md5_dstore):
-    """a limited view does not make a record look absent"""
-    # limit truncates the member lists, and a stem seen in neither would
-    # then be attributed to whichever kind was in view, or called orphaned
-    dstore = DataStoreDirectory(
-        legacy_md5_dstore,
-        suffix="fasta",
-        mode=OVERWRITE,
-        limit=1,
-    )
-
-    got = dstore.migrate_checksums()
-
-    assert got["ambiguous"] == ["both"]
-    assert got["orphaned"] == ["gone"]
-    assert got["migrated"] == 2
 
 
 def test_migrate_checksums_keeps_a_checksum_already_under_the_new_name(tmp_dir):
@@ -1642,19 +1583,14 @@ def test_no_not_completed_subdir(nc_dstore):
 
 def test_limit_datastore(nc_dstore):
     assert len(nc_dstore) == len(nc_dstore.completed) + len(nc_dstore.not_completed)
-    nc_dstore._limit = len(nc_dstore.completed) // 2
-    nc_dstore._completed = []
-    nc_dstore._not_completed = []
-    assert len(nc_dstore.completed) == len(nc_dstore.not_completed) == nc_dstore.limit
-    assert len(nc_dstore) == len(nc_dstore.completed) + len(nc_dstore.not_completed)
-    nc_dstore.drop_not_completed()
-    assert len(nc_dstore) == len(nc_dstore.completed)
-    assert len(nc_dstore.not_completed) == 0
-    nc_dstore._limit = len(nc_dstore.completed) // 2
-    nc_dstore._completed = []
-    nc_dstore._not_completed = []
-    assert len(nc_dstore) == len(nc_dstore.completed) == nc_dstore.limit
-    assert len(nc_dstore.not_completed) == 0
+    limited = DataStoreDirectory(
+        nc_dstore.source,
+        suffix=nc_dstore.suffix,
+        mode=READONLY,
+        limit=len(nc_dstore.completed) // 2,
+    )
+    assert len(limited.completed) == len(limited.not_completed) == limited.limit
+    assert len(limited) == len(limited.completed) + len(limited.not_completed)
 
 
 def test_md5_sum(nc_dstore):
@@ -2818,20 +2754,32 @@ def test_write_not_completed_replaces_completed(tmp_dir, suffix):
     assert _kinds(reopened) == expect
 
 
-def test_write_not_completed_replaces_a_completed_record_the_limit_hides(tmp_dir):
-    """the completed record is replaced even when limit leaves it unlisted"""
-    source = tmp_dir / "lim"
-    full = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE)
-    for stem in ("aaa", "abc", "zzz"):
-        full.write(unique_id=stem, data=f">{stem}\nACGT\n")
-    dstore = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE, limit=1)
-    hidden = next(
-        s for s in ("aaa", "abc", "zzz") if f"{s}.fasta" not in _names(dstore)
-    )
+def _store_and_writer_behind_it(tmp_dir):
+    """a store whose member lists predate a record another store wrote"""
+    source = tmp_dir / "stale"
+    dstore = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE)
+    dstore.write(unique_id="aaa", data=">aaa\nACGT\n")
+    assert _names(dstore) == ["aaa.fasta"]
+    other = DataStoreDirectory(source, suffix="fasta", mode=OVERWRITE)
+    other.write(unique_id="bbb", data=">bbb\nACGT\n")
+    assert _names(dstore) == ["aaa.fasta"]
+    return dstore
 
-    dstore.write_not_completed(unique_id=hidden, data=_failed_json(hidden))
 
-    assert not (source / f"{hidden}.fasta").exists()
+def test_write_not_completed_replaces_a_record_another_store_wrote(tmp_dir):
+    dstore = _store_and_writer_behind_it(tmp_dir)
+
+    dstore.write_not_completed(unique_id="bbb", data=_failed_json("bbb"))
+
+    assert not (dstore.source / "bbb.fasta").exists()
+
+
+def test_drop_reaches_a_record_another_store_wrote(tmp_dir):
+    dstore = _store_and_writer_behind_it(tmp_dir)
+
+    dstore.drop(unique_id="bbb")
+
+    assert not (dstore.source / "bbb.fasta").exists()
 
 
 def test_write_not_completed_removes_the_replaced_records_legacy_checksum(tmp_dir):
@@ -2946,18 +2894,6 @@ def test_drop_refuses_an_id_with_nothing_to_name_a_record_by(twin_dstore, unique
         twin_dstore.drop(unique_id=unique_id)
 
     assert _every_path(twin_dstore.source) == before
-
-
-def test_drop_reaches_a_record_the_limit_hides(twin_dstore):
-    dstore = DataStoreDirectory(
-        twin_dstore.source, suffix="fasta", mode=OVERWRITE, limit=1
-    )
-    shown = {Path(m.unique_id).stem for m in dstore.completed}
-    hidden = next(stem for stem in ("abc", "other") if stem not in shown)
-
-    dstore.drop(unique_id=hidden)
-
-    assert not (dstore.source / f"{hidden}.fasta").exists()
 
 
 @pytest.mark.parametrize("unique_id", ["abc", "abc.custom.data", "abc.json"])

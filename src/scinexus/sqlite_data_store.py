@@ -201,7 +201,7 @@ class DataStoreSqlite(DataStoreABC):
                 else Path(f"{source}.{self.store_suffix}")
             )
         self._mode = Mode(mode)
-        if mode is not READONLY and limit is not None:
+        if self._mode is not READONLY and limit is not None:
             msg = "Using limit argument is only valid for readonly datastores"
             raise ValueError(
                 msg,
