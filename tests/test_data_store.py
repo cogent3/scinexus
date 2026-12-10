@@ -442,6 +442,31 @@ def test_append_mode_writes_a_new_log(w_dstore):
     assert len(w_dstore.logs) == 2
 
 
+@pytest.mark.parametrize("suffix", ["json", "log", "fasta"])
+@pytest.mark.parametrize("unique_id", ["nc1.json", "nc1.log"])
+def test_a_failed_input_named_like_a_json_or_log_file_is_in_the_store(
+    write_dir, suffix, unique_id
+):
+    dstore = DataStoreDirectory(write_dir, suffix=suffix, mode=OVERWRITE)
+    data = NotCompleted(
+        NotCompletedType.ERROR, "location", "message", source=unique_id
+    ).to_json()
+    dstore.write_not_completed(unique_id=unique_id, data=data)
+
+    assert unique_id in dstore
+
+
+@pytest.mark.parametrize("suffix", ["json", "log", "fasta"])
+@pytest.mark.parametrize("unique_id", ["nc1.json", "nc1.log"])
+def test_a_completed_input_named_like_a_json_or_log_file_is_in_the_store(
+    write_dir, suffix, unique_id
+):
+    dstore = DataStoreDirectory(write_dir, suffix=suffix, mode=OVERWRITE)
+    dstore.write(unique_id=unique_id, data="some data")
+
+    assert unique_id in dstore
+
+
 def test_append_mode_refuses_a_failure_beside_a_json_completed_record(write_dir):
     """a json store's completed nc1.json and failed nc1 are the same input"""
     dstore = DataStoreDirectory(write_dir, suffix="json", mode=OVERWRITE)

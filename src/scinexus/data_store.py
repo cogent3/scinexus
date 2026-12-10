@@ -758,11 +758,14 @@ class DataStoreDirectory(DataStoreABC):
         if not isinstance(item, str):
             return False
         # an item naming a subdirectory is a member id, exact as given
-        if Path(item).parent.name or _special_suffixes.search(item):
+        if Path(item).parent.name:
             return self._holds(item)
         # a bare input name such as "brca1" is in the store whether its
         # record completed or failed
         failed = _member_id(NOT_COMPLETED_TABLE, self._record_name(item, "json")[0])
+        if _special_suffixes.search(item):
+            completed = self._record_name(item, self.suffix)[0]
+            return self._holds(item, completed, failed)
         if _has_wildcard(self.suffix):
             name = Path(item).name
             pattern = f"{glob.escape(name)}.{self.suffix}"
