@@ -1132,6 +1132,51 @@ def test_a_suffix_may_carry_a_trailing_wildcard(tmp_dir):
     ]
 
 
+@pytest.fixture
+def wild_dstore(tmp_dir):
+    source = tmp_dir / "wild"
+    source.mkdir(parents=True)
+    (source / "brca1.fasta").write_text(">s\nACGT\n")
+    (source / "tp53.fasta.gz").write_bytes(b"")
+    (source / "dup.fasta.fasta").write_text(">s\nACGT\n")
+    (source / NOT_COMPLETED_TABLE).mkdir()
+    (source / NOT_COMPLETED_TABLE / "gone.json").write_text("{}")
+    return DataStoreDirectory(source, suffix="fasta*", mode=READONLY)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "brca1",
+        "brca1.fasta",
+        "./brca1",
+        "tp53",
+        "tp53.fasta.gz",
+        "dup.fasta.fasta",
+        "gone",
+    ],
+)
+def test_contains_matches_a_wildcard_suffix(wild_dstore, item):
+    assert item in wild_dstore
+
+
+@pytest.mark.parametrize(
+    "item", ["nope", "[b]rca1", "brca*", "brca1.fasta*", "dup", "dup.fasta"]
+)
+def test_contains_under_a_wildcard_suffix_takes_the_item_literally(wild_dstore, item):
+    assert item not in wild_dstore
+
+
+@pytest.mark.parametrize("suffix", ["fast?", "fast[a]"])
+def test_contains_under_other_wildcards(tmp_dir, suffix):
+    source = tmp_dir / "wild"
+    source.mkdir(parents=True)
+    (source / "brca1.fasta").write_text(">s\nACGT\n")
+    dstore = DataStoreDirectory(source, suffix=suffix, mode=READONLY)
+    assert "brca1" in dstore
+    assert "brca" not in dstore
+
+
 def test_limit_counts_matches_not_directory_entries(tmp_dir):
     """limit truncates the members, so what is not a member does not count"""
     # guards the accounting rather than fixing it: the scan sees every
