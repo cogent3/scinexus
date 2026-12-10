@@ -2359,7 +2359,7 @@ def test_directory_data_store_write_compressed(tmp_path):
     seqs = c3.make_aligned_seqs(
         {"s1": "CG--T", "s2": "CGTTT"},
         moltype="dna",
-        info={"source": "test"},
+        source="test",
     )
     got = writer(seqs)  # pylint: disable=not-callable
     assert got, got
@@ -2453,7 +2453,6 @@ def test_get_data_source_seqcoll(klass):
     obj = make_unaligned_seqs(
         {"seq1": "ACGG"},
         moltype="dna",
-        info={"random_key": 1234},
         source=value,
     )
     got = get_data_source(obj)
