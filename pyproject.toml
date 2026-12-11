@@ -41,10 +41,7 @@ rich = ["rich"]
 
 [dependency-groups]
 dev = [
-    "cogent3>=2026.4.20a0",
-    # cogent3 caps python below 3.15, so declares no numba there. uv installs
-    # it on 3.15 anyway, and it imports numba
-    "numba>=0.68 ; python_version >= '3.15'",
+    "cogent3>=2026.12.6",
     "pytest",
     "pytest-cov",
     "pytest-xdist",
@@ -55,8 +52,10 @@ dev = [
     "ruff",
     "scriv",
 ]
+# zensical has no free-threaded wheel, so this group is installed on
+# standard (GIL) builds only
 doc = [
-    "cogent3[extra]>=2026.4.20a0",
+    "cogent3>=2026.12.6",
     "pymdown-extensions>=10.21.2",
     "zensical>=0.0.59",
     "mkdocstrings-python>=2.0.3",
@@ -111,3 +110,4 @@ exclude-newer = "7 days"
 [tool.uv.exclude-newer-package]
 # but we allow other cogent3 packages to be more recent
 citeable = false
+cogent3 = false

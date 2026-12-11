@@ -18,7 +18,8 @@ if sys.version_info >= (3, 12):
 # LLVM toolchain, so 3.13t is left out. On 3.15t llvmlite has a wheel and numba
 # builds from source. Adding a version means this list and the matrices named
 # in the note at the top of ci.yml.
-_py_versions = [f"3.{v}" for v in range(11, 16)] + ["3.14t", "3.15t"]
+_gil_versions = [f"3.{v}" for v in range(11, 16)]
+_py_versions = [*_gil_versions, "3.14t", "3.15t"]
 
 nox.options.default_venv_backend = "uv"
 
@@ -181,7 +182,8 @@ def testcov(session):
         i += 2
 
 
-@nox.session(python=_py_versions)
+# the doc group needs zensical, which has no free-threaded wheel
+@nox.session(python=_gil_versions)
 def test_docs(session):
     session.install("-e", ".", "--group", "dev", "--group", "doc")
     session.run("uv", "pip", "list")

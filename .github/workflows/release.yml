@@ -49,8 +49,8 @@ jobs:
           uv run --group dev nox -db uv --force-python python -s test
           uv run --group dev nox -db uv --force-python python -s test_types
 
-      # the doc group pins cogent3[extra], which pulls kaleido and so orjson,
-      # and orjson publishes no free-threaded wheels
+      # the doc group needs zensical, which publishes no free-threaded wheels,
+      # so the docs are tested on standard (GIL) builds only
       - name: "Run doc tests for ${{ matrix.python-version }}"
         if: ${{ !endsWith(matrix.python-version, 't') }}
         shell: bash

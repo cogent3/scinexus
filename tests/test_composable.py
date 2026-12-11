@@ -3287,7 +3287,7 @@ if c3 is not None:
             UnionDict(a=2, source="blah.txt"),
             c3.make_aligned_seqs(
                 {"a": "ACGT"},
-                info={"source": "blah.txt"},
+                source="blah.txt",
                 moltype="dna",
             ),
         ],
