@@ -41,6 +41,7 @@ rich = ["rich"]
 
 [dependency-groups]
 dev = [
+    "cogent3>=2026.12.6",
     "pytest",
     "pytest-cov",
     "pytest-xdist",
@@ -50,8 +51,9 @@ dev = [
     "rich",
     "ruff",
     "scriv",
-    { include-group = "doc" },
 ]
+# zensical has no free-threaded wheel, so this group is installed on
+# standard (GIL) builds only
 doc = [
     "cogent3>=2026.12.6",
     "pymdown-extensions>=10.21.2",

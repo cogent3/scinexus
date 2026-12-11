@@ -2,13 +2,13 @@ version = 1
 revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
+    "python_full_version >= '3.16'",
     "python_full_version == '3.15.*'",
     "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12'",
     "python_full_version < '3.11.5'",
-    "python_full_version >= '3.16'",
 ]
 
 [options]
@@ -1255,11 +1255,11 @@ name = "numpy"
 version = "2.5.5"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
+    "python_full_version >= '3.16'",
     "python_full_version == '3.15.*'",
     "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
-    "python_full_version >= '3.16'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-2.5.5.tar.gz", hash = "sha256:5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf", size = 20873892, upload-time = "2026-11-15T21:32:28.607Z" }
 wheels = [
@@ -1396,12 +1396,12 @@ name = "pymdown-extensions"
 version = "13.1.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
+    "python_full_version >= '3.16'",
     "python_full_version == '3.15.*'",
     "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12'",
-    "python_full_version >= '3.16'",
 ]
 dependencies = [
     { name = "markdown" },
@@ -1654,24 +1654,17 @@ rich = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "click" },
-    { name = "cogapp" },
     { name = "cogent3" },
-    { name = "mkdocstrings-python" },
     { name = "mypy" },
     { name = "nox" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "pymdown-extensions", version = "12.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5'" },
-    { name = "pymdown-extensions", version = "13.1.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5'" },
     { name = "pytest" },
     { name = "pytest-cov" },
-    { name = "pytest-markdown-docs" },
     { name = "pytest-xdist" },
     { name = "rich" },
     { name = "ruff" },
     { name = "scriv" },
-    { name = "zensical" },
 ]
 doc = [
     { name = "click" },
@@ -1699,22 +1692,16 @@ provides-extras = ["loky", "mpi", "rich"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "click", specifier = ">=8.3.2" },
-    { name = "cogapp", specifier = ">=3.6.0" },
     { name = "cogent3", specifier = ">=2026.12.6" },
-    { name = "mkdocstrings-python", specifier = ">=2.0.3" },
     { name = "mypy" },
     { name = "nox" },
     { name = "numpy" },
-    { name = "pymdown-extensions", specifier = ">=10.21.2" },
     { name = "pytest" },
     { name = "pytest-cov" },
-    { name = "pytest-markdown-docs" },
     { name = "pytest-xdist" },
     { name = "rich" },
     { name = "ruff" },
     { name = "scriv" },
-    { name = "zensical", specifier = ">=0.0.59" },
 ]
 doc = [
     { name = "click", specifier = ">=8.3.2" },
@@ -1806,11 +1793,11 @@ name = "scipy"
 version = "1.18.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
+    "python_full_version >= '3.16'",
     "python_full_version == '3.15.*'",
     "python_full_version == '3.14.*'",
     "python_full_version == '3.13.*'",
     "python_full_version == '3.12.*'",
-    "python_full_version >= '3.16'",
 ]
 dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" } },
