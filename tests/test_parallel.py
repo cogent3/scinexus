@@ -1,8 +1,10 @@
+import gc
 import multiprocessing
 import os
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Generator
 from unittest.mock import patch
 
@@ -62,6 +64,33 @@ def _double(x):
 
 def _getpid(_):
     return os.getpid()
+
+
+class _Result:
+    """a weak-referenceable result"""
+
+
+def _make_result(_):
+    return _Result()
+
+
+@pytest.mark.parametrize("backend", [ThreadBackend, MultiprocessBackend, LokyBackend])
+def test_as_completed_releases_consumed_results(backend):
+    """a result the caller has dropped is freed before the run ends
+
+    The paused generator still holds the most recent result, so only the
+    earlier ones are checked.
+    """
+    if backend is LokyBackend:
+        pytest.importorskip("loky")
+    num = 6
+    results = backend().as_completed(_make_result, range(num), max_workers=2)
+    refs = [weakref.ref(next(results)) for _ in range(num)]
+    gc.collect()
+    try:
+        assert [ref() for ref in refs[:-1]] == [None] * (num - 1)
+    finally:
+        results.close()
 
 
 def test_parallel_backend_abc_cannot_instantiate():

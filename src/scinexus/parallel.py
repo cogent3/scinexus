@@ -114,9 +114,7 @@ class MultiprocessBackend(Parallel):
         with concurrentfutures.ProcessPoolExecutor(
             max_workers=max_workers, mp_context=ctx
         ) as executor:
-            to_do = [executor.submit(f, e) for e in s]
-            for result in concurrentfutures.as_completed(to_do):
-                yield result.result()
+            yield from _yield_completed(executor, f, s)
 
     def is_master_process(self) -> bool:
         return multiprocessing.parent_process() is None
@@ -175,9 +173,7 @@ class ThreadBackend(Parallel):
         with concurrentfutures.ThreadPoolExecutor(
             max_workers=max_workers, initializer=_assign_rank_thread
         ) as executor:
-            to_do = [executor.submit(f, e) for e in s]
-            for result in concurrentfutures.as_completed(to_do):
-                yield result.result()
+            yield from _yield_completed(executor, f, s)
 
     def is_master_process(self) -> bool:
         return multiprocessing.parent_process() is None and _get_rank_thread() == 0
@@ -223,9 +219,7 @@ class LokyBackend(Parallel):
         max_workers = _clamp_max_workers_local(max_workers)
         _check_chunksize(kwargs.get("chunksize"))
         with loky.get_reusable_executor(max_workers=max_workers) as executor:
-            to_do = [executor.submit(f, e) for e in s]
-            for result in concurrentfutures.as_completed(to_do):
-                yield result.result()
+            yield from _yield_completed(executor, f, s)
 
     def is_master_process(self) -> bool:
         import loky  # type: ignore[import-untyped,import-not-found]
@@ -289,9 +283,7 @@ class MPIBackend(Parallel):
         max_workers = _resolve_max_workers_mpi(max_workers, self._workers)
         _check_chunksize(kwargs.get("chunksize"))
         with self._futures.MPIPoolExecutor(max_workers=max_workers) as executor:
-            to_do = [executor.submit(pickled_f, e) for e in s]
-            for result in concurrentfutures.as_completed(to_do):
-                yield result.result()
+            yield from _yield_completed(executor, pickled_f, s)
 
     def is_master_process(self) -> bool:
         process_cmd = sys.argv[0]
@@ -458,6 +450,16 @@ def _check_chunksize(chunksize: int | None) -> None:
     if chunksize is None:
         return
     _check_positive_int(chunksize, "chunksize", "an int or None")
+
+
+def _yield_completed(
+    executor: concurrentfutures.Executor, f: Callable[[T], R], s: Iterable[T]
+) -> Generator[R]:
+    # as_completed drops each future once it is yielded, so a result the
+    # caller discards is freed. Any other reference to the submitted futures
+    # would keep every result alive until the run ends
+    for future in concurrentfutures.as_completed([executor.submit(f, e) for e in s]):
+        yield future.result()
 
 
 def _resolve_chunksize(
