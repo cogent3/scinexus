@@ -47,12 +47,12 @@ jobs:
       - name: Build Documentation
         run: |
           # update executable components
-          uv run --group dev nox -s cogdocs
+          uv run --locked --group dev nox -s cogdocs
           # build actual docs
-          uv run --group dev --group doc zensical build --clean
+          uv run --locked --group dev --group doc zensical build --clean
           # agent skills, which zensical cannot place: it does not copy a
           # hidden directory out of docs/
-          uv run python scripts/publish_skills.py site
+          uv run --locked python scripts/publish_skills.py site
         working-directory: ${{ github.workspace }}
 
       - name: Upload Documentation Artifact

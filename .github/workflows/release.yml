@@ -46,8 +46,8 @@ jobs:
       - name: "Run nox for ${{ matrix.python-version }}"
         shell: bash
         run: |
-          uv run --group dev nox -db uv --force-python python -s test
-          uv run --group dev nox -db uv --force-python python -s test_types
+          uv run --locked --group dev nox -db uv --force-python python -s test
+          uv run --locked --group dev nox -db uv --force-python python -s test_types
 
       # the doc group needs zensical, which publishes no free-threaded wheels,
       # so the docs are tested on standard (GIL) builds only
@@ -55,13 +55,13 @@ jobs:
         if: ${{ !endsWith(matrix.python-version, 't') }}
         shell: bash
         run: |
-          uv run --group dev nox -db uv --force-python python -s test_docs
+          uv run --locked --group dev nox -db uv --force-python python -s test_docs
 
       - name: "Run MPI tests"
         if: startsWith(matrix.os, 'ubuntu')
         shell: bash
         run: |
-          uv run --group dev nox -db uv --force-python python -s testmpi
+          uv run --locked --group dev nox -db uv --force-python python -s testmpi
 
   docbuild:
     name: "Test the docs"
@@ -83,8 +83,8 @@ jobs:
 
       - name: "test the docs code"
         run: |
-          uv run --group dev nox -s cogdocs
-          uv run --group dev --group doc zensical build
+          uv run --locked --group dev nox -s cogdocs
+          uv run --locked --group dev --group doc zensical build
 
   build:
     name: Build wheel and sdist
