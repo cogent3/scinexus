@@ -300,6 +300,41 @@ def test_pickleable_member_roundtrip(ro_dstore):
     assert len(data) > 0
 
 
+def _member_pickle_size(tmp_path, num_records, zipped):
+    source = tmp_path / f"records_{num_records:05d}"
+    source.mkdir()
+    for index in range(num_records):
+        (source / f"{index:05d}.txt").write_text("ACGT")
+    if zipped:
+        archive = shutil.make_archive(str(source), "zip", str(tmp_path), source.name)
+        dstore = ReadOnlyDataStoreZipped(Path(archive), suffix="txt")
+    else:
+        dstore = DataStoreDirectory(source, suffix="txt")
+    assert len(dstore.completed) == num_records
+    return len(dumps(dstore.completed[0]))
+
+
+@pytest.mark.parametrize("zipped", [False, True])
+def test_member_pickle_size_independent_of_store_size(tmp_path, zipped):
+    small = _member_pickle_size(tmp_path, 10, zipped)
+    large = _member_pickle_size(tmp_path, 500, zipped)
+    assert large <= small
+
+
+@pytest.mark.parametrize("fixture", ["full_dstore", "zipped_full"])
+@pytest.mark.parametrize("limit", [None, 2])
+def test_unpickled_store_rebuilds_its_members(request, fixture, limit):
+    dstore = request.getfixturevalue(fixture)
+    dstore = type(dstore)(dstore.source, suffix="fasta", limit=limit)
+    expect_completed = [m.unique_id for m in dstore.completed]
+    expect_not_completed = [m.unique_id for m in dstore.not_completed]
+    got = loads(dumps(dstore))
+    assert got._completed == []
+    assert got._not_completed == []
+    assert [m.unique_id for m in got.completed] == expect_completed
+    assert [m.unique_id for m in got.not_completed] == expect_not_completed
+
+
 def test_empty_directory(fasta_dir):
     dstore = DataStoreDirectory(fasta_dir, suffix=".txt")
     assert len(dstore) == 0

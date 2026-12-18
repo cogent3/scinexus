@@ -247,6 +247,12 @@ class source_proxy(Generic[_T]):
     def set_obj(self, obj: typing.Any) -> None:
         self._obj = obj
 
+    def new_proxy(self, obj: typing.Any) -> "source_proxy[Any]":
+        """return a new proxy for obj with the same source and uuid"""
+        proxy: source_proxy[Any] = source_proxy.__new__(source_proxy)
+        proxy.__setstate__((obj, self._src, self._uuid))
+        return proxy
+
     @property
     def source(self) -> typing.Any:
         """origin of this object"""
@@ -260,7 +266,8 @@ class source_proxy(Generic[_T]):
 
     @property
     def uuid(self) -> str:
-        """unique identifier for this object"""
+        """random identifier for the wrapped input, shared by the proxy of
+        any result made from it"""
         return str(self._uuid)
 
     def __getattr__(self, name: str) -> typing.Any:
@@ -327,8 +334,8 @@ class propagate_source:
     Notes
     -----
     Returns the unwrapped result if it tracks its own source,
-    otherwise returns the original source_proxy with the .obj
-    updated with result.
+    otherwise a new source_proxy holding the result, with the
+    source and uuid of the input proxy.
     """
 
     def __init__(self, app: "AppBase[Any, Any]", id_from_source: GetIdFuncType) -> None:
@@ -352,8 +359,9 @@ class propagate_source:
                 source=self.id_from_source(value),
             )
         elif not _has_source(result):
-            value.set_obj(result)
-            return value
+            # a new proxy, so the caller's list of inputs does not keep
+            # every result alive
+            return value.new_proxy(result)
 
         return result
 

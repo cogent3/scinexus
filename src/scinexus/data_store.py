@@ -729,7 +729,18 @@ def _tidy_and_check_suffix(suffix: str | None) -> str:
     return suffix
 
 
-class DataStoreDirectory(DataStoreABC):
+class _ScannedMembersMixin(LockMixin):
+    # every member refers to its store, so a pickled member would otherwise
+    # carry every other member with it. DataStoreABC.__new__ resets both
+    # lists to empty on unpickling, and the next read scans for them again
+    def __getstate__(self) -> dict[str, Any]:
+        state = super().__getstate__()
+        state.pop("_completed", None)
+        state.pop("_not_completed", None)
+        return state
+
+
+class DataStoreDirectory(_ScannedMembersMixin, DataStoreABC):
     """data store backed by a directory on the filesystem"""
 
     def __init__(
@@ -1339,7 +1350,7 @@ class DataStoreDirectory(DataStoreABC):
         return from_jsons(path.read_text())
 
 
-class ReadOnlyDataStoreZipped(DataStoreABC):
+class ReadOnlyDataStoreZipped(_ScannedMembersMixin, DataStoreABC):
     """read-only data store backed by a zip archive"""
 
     def __init__(

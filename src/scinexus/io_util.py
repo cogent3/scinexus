@@ -665,9 +665,6 @@ class atomic_write:
         self._tmppath = self._make_tmppath(tmpdir)
 
         self.succeeded: bool | None = None
-        self._close_func = (
-            self._close_rename_zip if zip_path else self._close_rename_standard
-        )
 
     def _make_tmppath(self, tmpdir: PathType | None) -> Path:
         """returns path of temporary file
@@ -730,14 +727,7 @@ class atomic_write:
         return self._get_fileobj()
 
     def _close_rename_standard(self, src: Path) -> None:
-        dest = Path(self._path)
-        try:
-            dest.unlink()
-        except FileNotFoundError:
-            pass
-        finally:
-            src.rename(dest)
-
+        src.replace(self._path)
         shutil.rmtree(src.parent)
 
     def _close_rename_zip(self, src: Path) -> None:
@@ -847,9 +837,18 @@ class atomic_write:
         if self._file is None:
             msg = "file object is unexpectedly None"
             raise ValueError(msg)
+        # after the first exit the temporary file has been moved or removed,
+        # so a second exit has nothing to do
+        if self.succeeded is not None:
+            return
         self._file.close()
         if exc_type is None:
-            self._close_func(self._tmppath)
+            # a bound method kept on self is a reference cycle, which would
+            # hold the closed file until the cycle collector runs
+            if self._in_zip:
+                self._close_rename_zip(self._tmppath)
+            else:
+                self._close_rename_standard(self._tmppath)
             self.succeeded = True
         else:
             self.succeeded = False

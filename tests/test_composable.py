@@ -1583,6 +1583,54 @@ def test_propagate_source_proxy_no_source():
     assert got.obj == 11
 
 
+def test_propagate_source_leaves_the_input_proxy_unchanged():
+    @define_app
+    class prop_app4:
+        def main(self, val: int) -> int:
+            return val + 1
+
+    sp = source_proxy(10)
+    got = propagate_source(prop_app4(), get_unique_id)(sp)
+    assert sp.obj == 10
+    assert got.obj == 11
+    assert got.source is sp.source
+    assert got.uuid == sp.uuid
+
+
+class _Result:
+    """a weak-referenceable result"""
+
+
+@pytest.mark.usefixtures("reset_parallel_backend")
+@pytest.mark.parametrize("parallel", [False, True])
+def test_as_completed_releases_consumed_results(parallel):
+    """a result the caller has dropped is freed before the run ends
+
+    The paused generator still holds the most recent result, so only the
+    earlier ones are checked.
+    """
+    import gc
+    import weakref
+
+    from scinexus import set_parallel_backend
+
+    @define_app
+    def make_result(val: int) -> _Result:
+        return _Result()
+
+    set_parallel_backend("threads")
+    num = 6
+    results = make_result().as_completed(
+        list(range(1, num + 1)), parallel=parallel, par_kw={"max_workers": 2}
+    )
+    refs = [weakref.ref(next(results).obj) for _ in range(num)]
+    gc.collect()
+    try:
+        assert [ref() for ref in refs[:-1]] == [None] * (num - 1)
+    finally:
+        results.close()
+
+
 def test_as_completed_serial(tmp_path):
     @define_app
     class ac_app:
