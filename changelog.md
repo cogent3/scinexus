@@ -2,6 +2,109 @@
 
 <!-- scriv-insert-here -->
 
+<a id='changelog-2026.12.18'></a>
+## Changes in release "2026.12.18"
+
+An enhancement and bug fix release.
+
+### API
+
+- A directory store opened with `mode="w"` or `mode="a"` raises `ValueError`
+  if its suffix has `*`, `?` or `[` in it, such as `fasta*`. A wildcard
+  suffix only works for reading. Writing under one stored files with the
+  wildcard characters in their names. A leading `*.`, as in `*.fasta`, is still
+  stripped and accepted.
+
+- A directory store now raises `ValueError` if given `limit` in any mode but
+  `"r"`, as a SQLite store already did. A writable store with a limit could
+  overwrite a record in append mode because the limit hid it.
+
+### Enhancements
+
+- Data stores have a `drop()` method that removes a record, completed or not,
+  together with its checksum. It needs a store opened with `mode="w"` and
+  raises `KeyError` for an identifier with no record unless `missing_ok=True`.
+  A zipped store refuses it, and a data store class that does not provide it
+  warns and changes nothing.
+
+- `summary_logs` now shows a log it cannot parse, such as one not written by
+  scitrack, with an empty string for each field it lacks. One such log used to
+  make `summary_logs` raise for the whole store.
+
+### Bug fixes
+
+- Functions and methods decorated with `deprecated_args` now keep their
+  argument and return types for type checkers, instead of becoming `Any`. As a
+  result, mypy now reports `call-arg` on a call that still passes a renamed or
+  discontinued argument. The call still works at run time and still warns.
+
+- `drop_not_completed()` refuses a read-only store with `OSError`. A read-only
+  directory store used to delete the records, and a read-only SQLite store
+  raised a database error.
+- `drop_not_completed()` keeps an older `md5/<name>.txt` checksum that belongs
+  to a completed record hidden by `limit`, instead of deleting it.
+- In a directory store with a suffix of your own such as `custom.data`,
+  `write(unique_id="abc.custom.data")` stores `abc.custom.data` rather than
+  `abc.custom.custom.data`, and its not-completed record is
+  `not_completed/abc.json` rather than `not_completed/abc.custom.json`.
+
+- A rerun of `apply_to()` into a directory store skips an input that failed on
+  an earlier run, as it already did for a SQLite store. `"brca1" in dstore` is
+  now True when `brca1` has a completed or a not-completed record.
+- In `mode="a"` a directory store refuses to write a failure beside a
+  completed record, or a completed record over a failure, as a SQLite store
+  already did.
+- In `mode="w"` a failure written over a completed record replaces it, so an
+  input is always one record. A SQLite store used to keep the row marked
+  completed, so the failure was read back as a result. A directory store used
+  to keep both files.
+- Opening a SQLite store read-only closes its connection when the file is not
+  a valid store, rather than leaving it open behind the error.
+
+- A SQLite data store now keeps every log a session writes. A second
+  `write_log` call with a new name used to replace the first log. Writing a
+  name that is already in the store replaces that log, as in a directory
+  store.
+
+- In append mode, `write_log` now refuses to overwrite a log that is already
+  in the store, as append mode does for records. A directory store used to
+  overwrite it silently. A SQLite store checked the name against the records
+  instead of the logs, so it refused a log named like a record and let
+  through one named like an existing log.
+
+- In a directory store opened with a wildcard suffix such as `fasta*`, `in`
+  finds a record by its name or stem. `"brca1" in dstore` is `True` when
+  `brca1.fasta` or `brca1.fasta.gz` is there. It used to look for a file
+  literally named `brca1.fasta*` and always answered `False`.
+
+- A directory store now finds an input whose name ends in `.json` or `.log`.
+  After `write_not_completed(unique_id="nc1.json", ...)`, or a `write` that
+  stored `nc1.json` as `nc1.fasta`, `"nc1.json" in dstore` used to be False.
+
+- A SQLite store opened with `mode="r"` written as a string now accepts
+  `limit`. It used to raise `ValueError`.
+
+- `app.as_completed()` no longer keeps every result in memory until the run
+  ends. A result is freed once the caller has dropped it, whether the app runs
+  serially, on threads, or on worker processes. Running over 2000 files used to
+  grow the main process by 899 MB, and now grows it by 5 MB.
+- A result sent back from a worker process no longer carries a list of every
+  record in its data store. For a store of 2000 records each result was 56 KB,
+  and is now under 1 KB.
+- `atomic_write` frees its closed file as soon as the caller drops it, rather
+  than waiting for Python's cycle collector. Writing many gzipped files used to
+  hold hundreds of megabytes on the free-threaded build.
+- Closing an `atomic_write` a second time now does nothing. It used to delete
+  the file the first close had written.
+
+### API changes
+
+- `drop_not_completed()` needs a store opened with `mode="w"`, as `drop()`
+  already did. A store in `mode="a"` never changes or removes a record. To
+  retry failed inputs, open the store with `mode="w"`, call
+  `drop_not_completed()`, close it, then rerun against the store in
+  `mode="a"`.
+
 Minor testing issue used by Debian distribution fixed.
 
 <a id='changelog-2026.10.26'></a>
