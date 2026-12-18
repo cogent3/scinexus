@@ -2165,6 +2165,46 @@ def test_atomic_write_freed_without_the_cycle_collector(tmp_path, in_zip):
         gc.enable()
 
 
+@pytest.mark.parametrize("in_zip", [False, True])
+def test_atomic_write_second_close_keeps_the_output(tmp_path, in_zip):
+    path = tmp_path / "test.txt"
+    zip_path = tmp_path / "test.zip" if in_zip else None
+    writer = atomic_write(path, in_zip=zip_path, mode="w")
+    writer.write("ACGT")
+    writer.close()
+    writer.close()
+    assert writer.succeeded
+    with open_(zip_path or path) as infile:
+        assert infile.read() == "ACGT"
+
+
+def test_atomic_write_second_exit_after_a_failure(tmp_path):
+    path = tmp_path / "test.txt"
+    writer = atomic_write(path, mode="w")
+    with pytest.raises(RuntimeError), writer as out:
+        out.write("ACGT")
+        raise RuntimeError
+    writer.close()
+    assert writer.succeeded is False
+
+
+def test_atomic_write_retried_close_keeps_the_moved_output(tmp_path, monkeypatch):
+    path = tmp_path / "test.txt"
+    writer = atomic_write(path, mode="w")
+    writer.write("ACGT")
+
+    def fail_once(*args, **kwargs):
+        monkeypatch.undo()
+        raise OSError
+
+    monkeypatch.setattr(scinexus.io_util.shutil, "rmtree", fail_once)
+    with pytest.raises(OSError):
+        writer.close()
+    with pytest.raises(FileNotFoundError):
+        writer.close()
+    assert path.read_text() == "ACGT"
+
+
 def test_iter_splitlines_url(DATA_DIR):
     uri = (DATA_DIR / "sample.tsv").absolute().as_uri()
     got = list(iter_splitlines(uri))

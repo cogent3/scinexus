@@ -727,14 +727,7 @@ class atomic_write:
         return self._get_fileobj()
 
     def _close_rename_standard(self, src: Path) -> None:
-        dest = Path(self._path)
-        try:
-            dest.unlink()
-        except FileNotFoundError:
-            pass
-        finally:
-            src.rename(dest)
-
+        src.replace(self._path)
         shutil.rmtree(src.parent)
 
     def _close_rename_zip(self, src: Path) -> None:
@@ -844,6 +837,10 @@ class atomic_write:
         if self._file is None:
             msg = "file object is unexpectedly None"
             raise ValueError(msg)
+        # after the first exit the temporary file has been moved or removed,
+        # so a second exit has nothing to do
+        if self.succeeded is not None:
+            return
         self._file.close()
         if exc_type is None:
             # a bound method kept on self is a reference cycle, which would
