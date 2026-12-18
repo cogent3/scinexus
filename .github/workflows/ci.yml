@@ -58,7 +58,7 @@ jobs:
           lname="snx-${{matrix.os}}-${{matrix.python-version}}.lcov"
           xname="snx-${{matrix.os}}-${{matrix.python-version}}.xml"
           cov="lcov -o$lname xml -o$xname"
-          uv run --group dev nox --force-python python -s testcov -- $cov
+          uv run --locked --group dev nox --force-python python -s testcov -- $cov
 
       - name: Coveralls Parallel
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
@@ -98,7 +98,7 @@ jobs:
 
       - name: "Run Type Checking for ${{ matrix.python-version }}"
         run: |
-          uv run --group dev nox --force-python python -s type_check
+          uv run --locked --group dev nox --force-python python -s type_check
 
   finish:
     name: "Finish Coveralls"

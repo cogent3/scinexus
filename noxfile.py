@@ -24,6 +24,22 @@ _py_versions = [*_gil_versions, "3.14t", "3.15t"]
 nox.options.default_venv_backend = "uv"
 
 
+def _sync_locked(session: nox.Session, *args: str) -> None:
+    # installs the versions pinned in uv.lock into the session's environment,
+    # so every run tests the same set. --locked fails if uv.lock is out of date
+    venv = session.virtualenv.location
+    session.run_install(
+        "uv",
+        "sync",
+        "--locked",
+        f"--python={venv}",
+        "--group",
+        "dev",
+        *args,
+        env={"UV_PROJECT_ENVIRONMENT": venv},
+    )
+
+
 @nox.session(python=False)
 def fmt(session: nox.Session) -> None:
     session.run("ruff", "check", "--fix-only", ".", external=True)
@@ -49,7 +65,7 @@ def _mypy(session: nox.Session) -> None:
 
 @nox.session(python=_py_versions)
 def type_check(session):
-    session.install("-e", ".", "--group", "dev")
+    _sync_locked(session)
     _mypy(session)
 
 
@@ -62,9 +78,7 @@ def test_types(session):
     _mypy(session)
 
 
-@nox.session(python=_py_versions)
-def test(session):
-    session.install("-e", ".", "--group", "dev")
+def _run_tests(session: nox.Session) -> None:
     session.run("uv", "pip", "list")
     # doctest modules within scinexus
     session.chdir("src/scinexus")
@@ -88,8 +102,24 @@ def test(session):
 
 
 @nox.session(python=_py_versions)
+def test(session):
+    _sync_locked(session)
+    _run_tests(session)
+
+
+# the newest releases the pyproject.toml ranges allow, rather than the versions
+# pinned in uv.lock, to catch a release that breaks scinexus for users. The
+# exclude-newer window in pyproject.toml still applies, so a release is tested
+# once it is a week old
+@nox.session(python=["3.15", "3.15t"])
+def test_latest(session):
+    session.install("-e", ".", "--group", "dev", "--upgrade")
+    _run_tests(session)
+
+
+@nox.session(python=_py_versions)
 def testmpi(session):
-    session.install("-e", ".[mpi]", "--group", "dev")
+    _sync_locked(session, "--extra", "mpi")
     session.chdir("tests")
     py = pathlib.Path(session.bin_paths[0]) / "python"
     session.run(
@@ -113,10 +143,8 @@ def testmpi(session):
 
 @nox.session(python=_py_versions)
 def testcov(session):
-    session.install("-e", ".", "--group", "dev")
     cover_mpi = shutil.which("mpiexec") is not None
-    if cover_mpi:
-        session.install("-e", ".[mpi]")
+    _sync_locked(session, *(["--extra", "mpi"] if cover_mpi else []))
 
     cov_file = str(pathlib.Path.cwd() / ".coverage")
     session.env["COVERAGE_FILE"] = cov_file
@@ -185,7 +213,7 @@ def testcov(session):
 # the doc group needs zensical, which has no free-threaded wheel
 @nox.session(python=_gil_versions)
 def test_docs(session):
-    session.install("-e", ".", "--group", "dev", "--group", "doc")
+    _sync_locked(session, "--group", "doc")
     session.run("uv", "pip", "list")
     # doctest modules within scinexus
     session.chdir("docs")
