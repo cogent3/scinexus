@@ -665,9 +665,6 @@ class atomic_write:
         self._tmppath = self._make_tmppath(tmpdir)
 
         self.succeeded: bool | None = None
-        self._close_func = (
-            self._close_rename_zip if zip_path else self._close_rename_standard
-        )
 
     def _make_tmppath(self, tmpdir: PathType | None) -> Path:
         """returns path of temporary file
@@ -849,7 +846,12 @@ class atomic_write:
             raise ValueError(msg)
         self._file.close()
         if exc_type is None:
-            self._close_func(self._tmppath)
+            # a bound method kept on self is a reference cycle, which would
+            # hold the closed file until the cycle collector runs
+            if self._in_zip:
+                self._close_rename_zip(self._tmppath)
+            else:
+                self._close_rename_standard(self._tmppath)
             self.succeeded = True
         else:
             self.succeeded = False

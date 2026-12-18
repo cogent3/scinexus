@@ -9,6 +9,7 @@ import pathlib
 import typing
 import urllib.response
 import warnings
+import weakref
 import zipfile
 from urllib.parse import urlparse
 
@@ -2146,6 +2147,22 @@ def test_atomic_write_exit_without_enter(tmp_path):
     aw = atomic_write(tmp_path / "test.txt", mode="w")
     with pytest.raises(ValueError, match="file object is unexpectedly None"):
         aw.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("in_zip", [False, True])
+def test_atomic_write_freed_without_the_cycle_collector(tmp_path, in_zip):
+    path = tmp_path / "test.txt.gz"
+    zip_path = tmp_path / "test.zip" if in_zip else None
+    gc.disable()
+    try:
+        writer = atomic_write(path, in_zip=zip_path, mode="w")
+        with writer as out:
+            out.write("ACGT")
+        ref = weakref.ref(writer)
+        del writer, out
+        assert ref() is None
+    finally:
+        gc.enable()
 
 
 def test_iter_splitlines_url(DATA_DIR):
