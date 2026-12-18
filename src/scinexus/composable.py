@@ -266,7 +266,8 @@ class source_proxy(Generic[_T]):
 
     @property
     def uuid(self) -> str:
-        """unique identifier for this object"""
+        """random identifier for the wrapped input, shared by the proxy of
+        any result made from it"""
         return str(self._uuid)
 
     def __getattr__(self, name: str) -> typing.Any:

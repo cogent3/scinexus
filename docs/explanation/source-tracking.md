@@ -15,7 +15,7 @@ For example, if a loader reads `"gene_001.fa"` and the pipeline returns a transl
 `source_proxy` is a transparent wrapper that carries two extra pieces of state alongside the wrapped object:
 
 - **`.source`** — the original input (or its identifier), preserved across transformations
-- **`.uuid`** — a unique identifier for this proxy instance, used for hashing
+- **`.uuid`** — a random identifier assigned when the input is wrapped, used for hashing, and kept by the proxy of any result made from that input
 
 When `as_completed()` or `apply_to()` processes a data store, a member that does not have identifying information[^1] is wrapped in a `source_proxy` before entering the pipeline. Because `source_proxy` delegates attribute access to the wrapped object via `__getattr__`, downstream apps see the original object and do not need to know about the proxy.
 
@@ -24,7 +24,7 @@ from scinexus.composable import source_proxy
 
 proxy = source_proxy(some_data)
 proxy.source  # the original input
-proxy.uuid  # unique identifier for this proxy
+proxy.uuid  # random identifier, kept by any result's proxy
 proxy.any_attr  # delegates to some_data.any_attr
 ```
 
@@ -33,7 +33,7 @@ proxy.any_attr  # delegates to some_data.any_attr
 `propagate_source` wraps the whole composed pipeline rather than each step. A composed app pulls its input through the chain internally, so this runs once per input record, and when the pipeline returns the result is re-associated with the original source:
 
 1. If the result carries a reference to its own origin[^1], the proxy is **unwrapped** — the result stands on its own.
-2. Otherwise[^2] the proxy's wrapped object is **updated** to the new result via `set_obj()`, and the proxy, still carrying the original `.source`, is returned.
+2. Otherwise[^2] the result is wrapped in a **new** proxy carrying the input proxy's `.source` and `.uuid`, and that proxy is returned. The input proxy is left unchanged. `as_completed()` holds every input until the run ends, so storing results in the inputs would hold every result in memory too.
 
 [^1]: a `.source` attribute for an object, or a `"source"` key, or `info["source"]`, for a `dict`
 [^2]: For example, a `str` or `bytes` have no `.source` and take the second path.
