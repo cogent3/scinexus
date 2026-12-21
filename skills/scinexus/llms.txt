@@ -188,6 +188,14 @@ Lazy imports from `scinexus`:
 - Tutorials: composing apps, processing a dataset
 - Explanations: why composable apps, app lifecycle, type system, data store model, NotCompleted design, source tracking, customisation hooks, control flow
 
+## Agent Skill
+
+An agent skill named `scinexus` covers building and debugging scinexus pipelines, data stores and file helpers. It lists the mistakes a first attempt tends to make, as a companion to this API summary. Skip this section if you are already reading this file from inside the skill.
+
+- Index: https://scinexus.readthedocs.io/en/latest/.well-known/agent-skills/index.json lists the skill and its files
+- Files: https://scinexus.readthedocs.io/en/latest/.well-known/agent-skills/scinexus/SKILL.md is the entry point, with `llms.txt` (this file), `pipelines.md`, `io.md` and `extending.md` beside it
+- Claude Code: `/plugin marketplace add cogent3/scinexus`, then `/plugin install scinexus@scinexus`
+
 ## Links
 
 - Documentation: https://scinexus.readthedocs.io
